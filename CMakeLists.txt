@@ -6,6 +6,16 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 add_subdirectory(JUCE)
 
+juce_add_binary_data(KronosonAssets SOURCES
+    fondo.png
+    logo.png
+    vu_meter.png
+    knob_white.png
+    knob_metal.png
+    knob_black.png
+    switch_up.png
+)
+
 juce_add_plugin(SaturadorVST
     COMPANY_NAME "Kronoson"
     IS_SYNTH FALSE
@@ -30,6 +40,7 @@ target_compile_definitions(SaturadorVST PUBLIC
 )
 
 target_link_libraries(SaturadorVST PRIVATE
+    KronosonAssets
     juce::juce_audio_utils
     juce::juce_dsp
 PUBLIC
