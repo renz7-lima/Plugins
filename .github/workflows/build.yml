@@ -12,14 +12,19 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
+    - name: Descargar JUCE
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: gh repo clone juce-framework/JUCE JUCE -- --depth 1 --branch 8.0.4
+
     - name: Configurar CMake
-      run: cmake -B C:/b -DCMAKE_BUILD_TYPE=Release
+      run: cmake -B build -DCMAKE_BUILD_TYPE=Release
 
     - name: Compilar VST3
-      run: cmake --build C:/b --config Release
+      run: cmake --build build --config Release
 
     - name: Subir VST3 generado
       uses: actions/upload-artifact@v4
       with:
         name: Saturador-Basico-VST3
-        path: C:/b/SaturadorVST_artefacts/Release/VST3/
+        path: build/SaturadorVST_artefacts/Release/VST3/
