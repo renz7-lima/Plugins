@@ -1,5 +1,161 @@
 #include "PluginEditor.h"
 #include "BinaryData.h"
+#include <vector>
+
+namespace
+{
+    // Algoritmo Flood-Fill: borra ÚNICAMENTE el fondo blanco exterior y conserva el 4K original
+    juce::Image removeWhiteBackgroundFloodFill (const void* data, int size)
+    {
+        auto raw = juce::ImageCache::getFromMemory (data, size);
+        if (!raw.isValid())
+            return {};
+
+        auto img = raw.convertedToFormat (juce::Image::ARGB);
+        int w = img.getWidth();
+        int h = img.getHeight();
+
+        auto isWhiteBg = [&img](int x, int y) -> bool
+        {
+            auto c = img.getPixelAt (x, y);
+            return c.getRed() > 235 && c.getGreen() > 235 && c.getBlue() > 235;
+        };
+
+        std::vector<uint8_t> visited ((size_t) (w * h), 0);
+        std::vector<std::pair<int, int>> stack;
+        stack.reserve ((size_t) (w * h / 4));
+
+        auto pushIfWhite = [&](int x, int y)
+        {
+            if (x >= 0 && x < w && y >= 0 && y < h)
+            {
+                size_t idx = (size_t) (y * w + x);
+                if (!visited[idx] && isWhiteBg (x, y))
+                {
+                    visited[idx] = 1;
+                    stack.emplace_back (x, y);
+                }
+            }
+        };
+
+        for (int x = 0; x < w; ++x)
+        {
+            pushIfWhite (x, 0);
+            pushIfWhite (x, h - 1);
+        }
+        for (int y = 0; y < h; ++y)
+        {
+            pushIfWhite (0, y);
+            pushIfWhite (w - 1, y);
+        }
+
+        while (!stack.empty())
+        {
+            auto [cx, cy] = stack.back();
+            stack.pop_back();
+
+            img.setPixelAt (cx, cy, juce::Colours::transparentBlack);
+
+            pushIfWhite (cx + 1, cy);
+            pushIfWhite (cx - 1, cy);
+            pushIfWhite (cx, cy + 1);
+            pushIfWhite (cx, cy - 1);
+        }
+
+        int minX = w, minY = h, maxX = 0, maxY = 0;
+        bool hasOpaque = false;
+
+        for (int y = 1; y < h - 1; ++y)
+        {
+            for (int x = 1; x < w - 1; ++x)
+            {
+                auto c = img.getPixelAt (x, y);
+                if (c.getAlpha() == 0)
+                    continue;
+
+                int transparentNeighbors = 0;
+                if (img.getPixelAt (x + 1, y).getAlpha() == 0) ++transparentNeighbors;
+                if (img.getPixelAt (x - 1, y).getAlpha() == 0) ++transparentNeighbors;
+                if (img.getPixelAt (x, y + 1).getAlpha() == 0) ++transparentNeighbors;
+                if (img.getPixelAt (x, y - 1).getAlpha() == 0) ++transparentNeighbors;
+
+                if (transparentNeighbors > 0 && c.getRed() > 210 && c.getGreen() > 210 && c.getBlue() > 210)
+                {
+                    img.setPixelAt (x, y, juce::Colours::transparentBlack);
+                    continue;
+                }
+
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+                hasOpaque = true;
+            }
+        }
+
+        if (!hasOpaque || maxX <= minX || maxY <= minY)
+            return img;
+
+        return img.getClippedImage (juce::Rectangle<int> (minX, minY, maxX - minX + 1, maxY - minY + 1));
+    }
+
+    // Dibuja tipografía industrial grabada en bajo relieve sobre el metal
+    void drawEngravedText (juce::Graphics& g, const juce::String& text, int x, int y, int w, int h,
+                           float fontSize, juce::Justification just, float kerning = 0.08f, bool isBold = true)
+    {
+        juce::Font font (juce::FontOptions ("Bahnschrift", fontSize, isBold ? juce::Font::bold : juce::Font::plain));
+        font.setExtraKerningFactor (kerning);
+        g.setFont (font);
+
+        g.setColour (juce::Colours::white.withAlpha (0.28f));
+        g.drawText (text, x, y + 1, w, h, just, false);
+
+        g.setColour (juce::Colour (0xff151513).withAlpha (0.92f));
+        g.drawText (text, x, y, w, h, just, false);
+    }
+
+    void drawSoftCircularShadow (juce::Graphics& g, juce::Point<float> centre, float radius)
+    {
+        juce::ColourGradient shadowGrad (juce::Colours::black.withAlpha (0.60f), centre.x + radius * 0.08f, centre.y + radius * 0.14f,
+                                         juce::Colours::transparentBlack, centre.x + radius * 1.18f, centre.y + radius * 1.18f, true);
+        g.setGradientFill (shadowGrad);
+        g.fillEllipse (centre.x - radius * 1.12f, centre.y - radius * 1.08f, radius * 2.28f, radius * 2.28f);
+    }
+
+    void drawSoftRectShadow (juce::Graphics& g, juce::Rectangle<float> rect, float expand)
+    {
+        for (int i = 4; i >= 1; --i)
+        {
+            float step = (expand / 4.0f) * i;
+            g.setColour (juce::Colours::black.withAlpha (0.09f * (5 - i)));
+            g.fillRoundedRectangle (rect.expanded (step).translated (expand * 0.25f, expand * 0.45f), 4.0f);
+        }
+    }
+
+    juce::Image& getWhiteKnobImg()
+    {
+        static juce::Image img = removeWhiteBackgroundFloodFill (BinaryData::knob_white_jpeg, BinaryData::knob_white_jpegSize);
+        return img;
+    }
+
+    juce::Image& getMetalKnobImg()
+    {
+        static juce::Image img = removeWhiteBackgroundFloodFill (BinaryData::knob_metal_jpeg, BinaryData::knob_metal_jpegSize);
+        return img;
+    }
+
+    juce::Image& getBlackKnobImg()
+    {
+        static juce::Image img = removeWhiteBackgroundFloodFill (BinaryData::knob_black_jpeg, BinaryData::knob_black_jpegSize);
+        return img;
+    }
+
+    juce::Image& getSwitchImg()
+    {
+        static juce::Image img = removeWhiteBackgroundFloodFill (BinaryData::switch_up_jpeg, BinaryData::switch_up_jpegSize);
+        return img;
+    }
+}
 
 // ==============================================================================
 // MOTOR DE RENDERIZADO DE PERILLAS Y PALANCAS REALISTAS
@@ -8,37 +164,45 @@ void V76LookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int widt
                                        float sliderPos, const float rotaryStartAngle,
                                        const float rotaryEndAngle, juce::Slider& slider)
 {
-    auto bounds = juce::Rectangle<float> ((float) x, (float) y, (float) width, (float) height).reduced (width * 0.10f);
+    auto bounds = juce::Rectangle<float> ((float) x, (float) y, (float) width, (float) height).reduced (width * 0.11f);
     auto radius = juce::jmin (bounds.getWidth(), bounds.getHeight()) / 2.0f;
     auto centre = bounds.getCentre();
     auto angle  = rotaryStartAngle + sliderPos * (rotaryEndAngle - rotaryStartAngle);
 
     int knobType = slider.getProperties().getWithDefault ("knobType", 0);
 
-    // Escala radial en las perillas blancas (LEVEL / MIX)
     if (knobType == 0)
     {
         g.setColour (juce::Colour (0xff1a1a18).withAlpha (0.85f));
         for (int i = 0; i <= 10; ++i)
         {
             float tickAngle = rotaryStartAngle + (i / 10.0f) * (rotaryEndAngle - rotaryStartAngle);
-            auto p1 = centre.getPointOnCircumference (radius * 1.04f, tickAngle);
-            auto p2 = centre.getPointOnCircumference (radius * 1.15f, tickAngle);
+            auto p1 = centre.getPointOnCircumference (radius * 1.05f, tickAngle);
+            auto p2 = centre.getPointOnCircumference (radius * 1.17f, tickAngle);
             g.drawLine (p1.x, p1.y, p2.x, p2.y, (i % 5 == 0) ? 1.8f : 1.0f);
         }
     }
+    else if (knobType == 2)
+    {
+        int numSteps = slider.getProperties().getWithDefault ("numSteps", 2);
+        for (int i = 0; i < numSteps; ++i)
+        {
+            float stepFrac = (numSteps > 1) ? (i / (float) (numSteps - 1)) : 0.0f;
+            float dotAngle = rotaryStartAngle + stepFrac * (rotaryEndAngle - rotaryStartAngle);
+            auto dotPos = centre.getPointOnCircumference (radius * 1.16f, dotAngle);
 
-    // Sombra proyectada sobre el chasis
-    g.setColour (juce::Colours::black.withAlpha (0.55f));
-    g.fillEllipse (centre.x - radius + radius * 0.09f, centre.y - radius + radius * 0.15f, radius * 2.0f, radius * 2.0f);
+            g.setColour (juce::Colours::white.withAlpha (0.30f));
+            g.fillEllipse (dotPos.x - 1.8f, dotPos.y - 1.0f, 3.6f, 3.6f);
+            g.setColour (juce::Colour (0xff181816));
+            g.fillEllipse (dotPos.x - 1.8f, dotPos.y - 1.8f, 3.6f, 3.6f);
+        }
+    }
 
-    juce::Image knobImg;
-    if (knobType == 0)
-        knobImg = juce::ImageCache::getFromMemory (BinaryData::knob_white_png, BinaryData::knob_white_pngSize);
-    else if (knobType == 1)
-        knobImg = juce::ImageCache::getFromMemory (BinaryData::knob_metal_png, BinaryData::knob_metal_pngSize);
-    else
-        knobImg = juce::ImageCache::getFromMemory (BinaryData::knob_black_png, BinaryData::knob_black_pngSize);
+    drawSoftCircularShadow (g, centre, radius);
+
+    juce::Image& knobImg = (knobType == 0) ? getWhiteKnobImg()
+                         : (knobType == 1) ? getMetalKnobImg()
+                                           : getBlackKnobImg();
 
     if (knobImg.isValid())
     {
@@ -65,22 +229,19 @@ void V76LookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& bu
 
     if (isBypassBtn)
     {
-        // --- BOTÓN PULSADOR MINIMALISTA CIRCULAR PARA BYPASS ---
         auto btnArea = bounds.withSizeKeepingCentre (h * 0.88f, h * 0.88f);
         auto centre = btnArea.getCentre();
         float r = btnArea.getWidth() / 2.0f;
         bool isBypassed = button.getToggleState();
 
-        // Bisel metálico oscuro
         g.setColour (juce::Colour (0xff262624));
         g.fillEllipse (btnArea);
 
-        // Anillo LED (Ámbar encendido cuando está ACTIVO, apagado en Bypass)
         if (!isBypassed)
         {
-            g.setColour (juce::Colour (0xffff9900).withAlpha (0.45f));
-            g.fillEllipse (btnArea.expanded (2.5f));
-            g.setColour (juce::Colour (0xffffc800));
+            g.setColour (juce::Colour (0xffff3b1f).withAlpha (0.42f));
+            g.fillEllipse (btnArea.expanded (2.8f));
+            g.setColour (juce::Colour (0xffff5533));
             g.drawEllipse (btnArea.reduced (1.5f), 2.0f);
         }
         else
@@ -89,14 +250,12 @@ void V76LookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& bu
             g.drawEllipse (btnArea.reduced (1.5f), 1.5f);
         }
 
-        // Centro pulsador cepillado
         juce::ColourGradient capGrad (juce::Colour (0xff585856), centre.x - r * 0.5f, centre.y - r * 0.5f,
                                       juce::Colour (0xff222220), centre.x + r * 0.6f, centre.y + r * 0.6f, false);
         g.setGradientFill (capGrad);
         g.fillEllipse (btnArea.reduced (3.5f));
 
-        // Icono clásico de encendido (Power)
-        g.setColour (!isBypassed ? juce::Colour (0xffffd040) : juce::Colour (0xff888886));
+        g.setColour (!isBypassed ? juce::Colour (0xffff7755) : juce::Colour (0xff888886));
         juce::Path powerArc;
         powerArc.addCentredArc (centre.x, centre.y, r * 0.36f, r * 0.36f, 0.0f, 0.55f, juce::MathConstants<float>::twoPi - 0.55f, true);
         g.strokePath (powerArc, juce::PathStrokeType (1.6f));
@@ -104,23 +263,21 @@ void V76LookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& bu
         return;
     }
 
-    // --- INTERRUPTORES DE PALANCA METÁLICOS ---
-    auto switchBox = bounds.removeFromLeft (h * 1.15f).withSizeKeepingCentre (h * 0.95f, h * 0.95f);
+    auto switchBox = bounds.removeFromLeft (h * 1.15f).withSizeKeepingCentre (h * 1.05f, h * 1.05f);
     auto centre = switchBox.getCentre();
     bool isOn = button.getToggleState();
 
-    g.setColour (juce::Colours::black.withAlpha (0.45f));
-    g.fillEllipse (switchBox.reduced (switchBox.getWidth() * 0.15f).translated (1.5f, 2.5f));
-
-    auto switchImg = juce::ImageCache::getFromMemory (BinaryData::switch_up_png, BinaryData::switch_up_pngSize);
+    auto& switchImg = getSwitchImg();
     if (switchImg.isValid())
     {
         g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
-        float scaleX = switchBox.getWidth() / (float) switchImg.getWidth();
-        float scaleY = switchBox.getHeight() / (float) switchImg.getHeight();
+        float aspect = (float) switchImg.getWidth() / (float) switchImg.getHeight();
+        float drawH = switchBox.getHeight();
+        float drawW = drawH * aspect;
 
         auto transform = juce::AffineTransform::translation (-switchImg.getWidth() * 0.5f, -switchImg.getHeight() * 0.5f)
-                             .scaled (scaleX, isOn ? scaleY : scaleY * 0.72f)
+                             .scaled (drawW / (float) switchImg.getWidth(),
+                                      (isOn ? drawH : drawH * 0.72f) / (float) switchImg.getHeight())
                              .translated (centre.x, isOn ? centre.y : (centre.y + h * 0.12f));
 
         g.drawImageTransformed (switchImg, transform);
@@ -128,21 +285,19 @@ void V76LookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& bu
 
     if (isOn)
     {
-        float ledX = switchBox.getRight() + 2.0f;
-        g.setColour (juce::Colour (0xffff8800).withAlpha (0.45f));
+        float ledX = switchBox.getRight() + 1.0f;
+        g.setColour (juce::Colour (0xffff4400).withAlpha (0.45f));
         g.fillEllipse (ledX - 3.0f, centre.y - 5.0f, 10.0f, 10.0f);
-        g.setColour (juce::Colour (0xffffc400));
+        g.setColour (juce::Colour (0xffff8800));
         g.fillEllipse (ledX, centre.y - 2.2f, 4.4f, 4.4f);
     }
 
-    g.setColour (juce::Colour (0xff1a1a18).withAlpha (0.92f));
-    g.setFont (juce::FontOptions (h * 0.42f, juce::Font::bold));
-    g.drawText (button.getButtonText(), (int) switchBox.getRight() + 9, 0,
-                (int) bounds.getWidth() - 9, (int) h, juce::Justification::centredLeft);
+    drawEngravedText (g, button.getButtonText(), (int) switchBox.getRight() + 8, 0,
+                      (int) bounds.getWidth() - 8, (int) h, h * 0.43f, juce::Justification::centredLeft, 0.06f, true);
 }
 
 // ==============================================================================
-// EDITOR PRINCIPAL KRONOSON V76 (CON VU ILUMINADO Y PRESETS POR CATEGORÍA)
+// EDITOR PRINCIPAL KRONOSON V76 (TIPOGRAFÍA GRABADA + ALINEACIÓN DE FILTROS)
 // ==============================================================================
 SaturadorAudioProcessorEditor::SaturadorAudioProcessorEditor (SaturadorAudioProcessor& p)
     : AudioProcessorEditor (&p), audioProcessor (p)
@@ -150,8 +305,8 @@ SaturadorAudioProcessorEditor::SaturadorAudioProcessorEditor (SaturadorAudioProc
     setLookAndFeel (&v76LookAndFeel);
 
     cachedBackground = juce::ImageCache::getFromMemory (BinaryData::fondo_png, BinaryData::fondo_pngSize);
-    logoImage        = juce::ImageCache::getFromMemory (BinaryData::logo_png, BinaryData::logo_pngSize);
-    vuMeterImage     = juce::ImageCache::getFromMemory (BinaryData::vu_meter_png, BinaryData::vu_meter_pngSize);
+    logoImage        = removeWhiteBackgroundFloodFill (BinaryData::logo_jpeg, BinaryData::logo_jpegSize);
+    vuMeterImage     = removeWhiteBackgroundFloodFill (BinaryData::vu_meter_jpeg, BinaryData::vu_meter_jpegSize);
 
     auto initKnob = [this](juce::Slider& s, int type)
     {
@@ -167,8 +322,11 @@ SaturadorAudioProcessorEditor::SaturadorAudioProcessorEditor (SaturadorAudioProc
     initKnob (hiCutSlider, 2);
     initKnob (loCutSlider, 2);
 
-    hiCutSlider.setRotaryParameters (juce::MathConstants<float>::pi * 1.75f, juce::MathConstants<float>::pi * 2.25f, true);
-    loCutSlider.setRotaryParameters (juce::MathConstants<float>::pi * 1.65f, juce::MathConstants<float>::pi * 2.35f, true);
+    hiCutSlider.getProperties().set ("numSteps", 2);
+    hiCutSlider.setRotaryParameters (juce::MathConstants<float>::pi * 1.80f, juce::MathConstants<float>::pi * 2.20f, true);
+
+    loCutSlider.getProperties().set ("numSteps", 4);
+    loCutSlider.setRotaryParameters (juce::MathConstants<float>::pi * 1.68f, juce::MathConstants<float>::pi * 2.32f, true);
 
     bypassToggle.getProperties().set ("isBypass", true);
     addAndMakeVisible (bypassToggle);
@@ -178,7 +336,6 @@ SaturadorAudioProcessorEditor::SaturadorAudioProcessorEditor (SaturadorAudioProc
     addAndMakeVisible (autoGainToggle);
     addAndMakeVisible (vuSourceToggle);
 
-    // Configurar navegador de presets estilo UAD
     auto stylePresetBtn = [this](juce::TextButton& btn)
     {
         btn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff23221f));
@@ -227,7 +384,7 @@ SaturadorAudioProcessorEditor::SaturadorAudioProcessorEditor (SaturadorAudioProc
     getConstrainer()->setFixedAspectRatio (640.0 / 396.0);
 
     setSize (680, 421);
-    startTimerHz (60); // Refresco fluido a 60 FPS para la aguja del VU y el display
+    startTimerHz (60);
 }
 
 SaturadorAudioProcessorEditor::~SaturadorAudioProcessorEditor()
@@ -241,7 +398,6 @@ void SaturadorAudioProcessorEditor::showPresetMenu()
     juce::PopupMenu mainMenu;
     const auto& allPresets = audioProcessor.getPresets();
 
-    // Agrupar presets por categoría estilo UAD (INIT, VOCAL, BASS/808, DRUMS, KEYS, MASTER, LO-FI)
     juce::StringArray categories;
     for (const auto& p : allPresets)
         categories.addIfNotAlreadyThere (p.category);
@@ -275,7 +431,6 @@ void SaturadorAudioProcessorEditor::showPresetMenu()
 void SaturadorAudioProcessorEditor::mouseDown (const juce::MouseEvent& e)
 {
     float scale = getWidth() / 640.0f;
-    // Zona interactiva sobre el pestillo metálico central para cambiar idioma (Alemán <-> Inglés)
     auto latchZone = juce::Rectangle<float> (292.0f * scale, 155.0f * scale, 56.0f * scale, 65.0f * scale);
     if (latchZone.contains (e.position))
     {
@@ -293,11 +448,9 @@ void SaturadorAudioProcessorEditor::timerCallback()
     if (!isBypassed)
     {
         float rawDb = measureOut ? audioProcessor.outputLevelDb.load() : audioProcessor.inputLevelDb.load();
-        // Calibración estándar de VU: 0 VU = -14 dBFS en DAW
         targetDb = juce::jlimit (-20.0f, 3.0f, rawDb + 14.0f);
     }
 
-    // Balística realista de aguja analógica (ataque rápido, caída suave)
     float coeff = (targetDb > smoothedVuDb) ? 0.32f : 0.12f;
     smoothedVuDb += (targetDb - smoothedVuDb) * coeff;
 
@@ -320,12 +473,11 @@ void SaturadorAudioProcessorEditor::paint (juce::Graphics& g)
     float scale = getWidth() / 640.0f;
     bool isBypassed = *audioProcessor.apvts.getRawParameterValue ("BYPASS") > 0.5f;
 
-    // 1. PLACA METÁLICA REAL KRONOSON (logo.png) CON SOMBRA PROYECTADA
+    // 1. PLACA METÁLICA KRONOSON EN 4K ORIGINAL
     if (logoImage.isValid())
     {
-        auto logoRect = juce::Rectangle<float> (66.0f * scale, 38.0f * scale, 148.0f * scale, 36.0f * scale);
-        g.setColour (juce::Colours::black.withAlpha (0.50f));
-        g.fillRoundedRectangle (logoRect.translated (2.0f * scale, 3.0f * scale), 3.0f * scale);
+        auto logoRect = juce::Rectangle<float> (66.0f * scale, 40.0f * scale, 146.0f * scale, 32.0f * scale);
+        drawSoftRectShadow (g, logoRect, 4.0f * scale);
 
         g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
         g.drawImageWithin (logoImage, (int) logoRect.getX(), (int) logoRect.getY(),
@@ -333,67 +485,86 @@ void SaturadorAudioProcessorEditor::paint (juce::Graphics& g)
                            juce::RectanglePlacement::stretchToFit);
     }
 
-    // 2. MEDIDOR VU ANALÓGICO (vu_meter.png) + LUZ INTERNA ÁMBAR + AGUJA A 60 FPS
-    auto vuRect = juce::Rectangle<float> (66.0f * scale, 84.0f * scale, 152.0f * scale, 98.0f * scale);
+    // 2. MEDIDOR VU EN 4K ORIGINAL + AGUJA ROJA FINA + BOMBILLA PILOTO ROJA
+    auto vuRect = juce::Rectangle<float> (66.0f * scale, 84.0f * scale, 146.0f * scale, 96.0f * scale);
     if (vuMeterImage.isValid())
     {
-        g.setColour (juce::Colours::black.withAlpha (0.55f));
-        g.fillRoundedRectangle (vuRect.translated (2.0f * scale, 3.0f * scale), 4.0f * scale);
+        drawSoftRectShadow (g, vuRect, 5.0f * scale);
 
         g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
         g.drawImageWithin (vuMeterImage, (int) vuRect.getX(), (int) vuRect.getY(),
                            (int) vuRect.getWidth(), (int) vuRect.getHeight(),
                            juce::RectanglePlacement::stretchToFit);
 
-        // Cristal interior del medidor
-        auto dialInner = vuRect.reduced (14.0f * scale, 13.0f * scale);
+        auto dialInner = vuRect.reduced (16.0f * scale, 15.0f * scale);
+        {
+            juce::Graphics::ScopedSaveState clipState (g);
+            g.reduceClipRegion (dialInner.toNearestInt());
 
-        // Efecto de bombilla encendida cuando NO está en Bypass (y apagada en Bypass)
+            if (!isBypassed)
+            {
+                juce::ColourGradient warmGlow (juce::Colour (0xffff6600).withAlpha (0.28f),
+                                               dialInner.getCentreX(), dialInner.getBottom(),
+                                               juce::Colour (0xffffaa00).withAlpha (0.04f),
+                                               dialInner.getX(), dialInner.getY(), true);
+                g.setGradientFill (warmGlow);
+                g.fillRect (dialInner);
+            }
+            else
+            {
+                g.setColour (juce::Colours::black.withAlpha (0.42f));
+                g.fillRect (dialInner);
+            }
+
+            float normNeedle = juce::jmap (smoothedVuDb, -20.0f, 3.0f, 0.0f, 1.0f);
+            float needleAngle = juce::jmap (normNeedle, -0.68f, 0.68f);
+
+            auto pivot = juce::Point<float> (dialInner.getCentreX(), dialInner.getBottom() + 18.0f * scale);
+            float needleLen = dialInner.getHeight() * 1.02f;
+            auto tip = pivot.getPointOnCircumference (needleLen, needleAngle);
+
+            g.setColour (juce::Colours::black.withAlpha (0.30f));
+            g.drawLine (pivot.x + 1.5f * scale, pivot.y, tip.x + 1.5f * scale, tip.y + 1.5f * scale, 1.3f * scale);
+
+            g.setColour (juce::Colour (0xffc81d11));
+            g.drawLine (pivot.x, pivot.y, tip.x, tip.y, 1.35f * scale);
+
+            g.setColour (juce::Colour (0xff242220));
+            g.fillEllipse (pivot.x - 6.0f * scale, pivot.y - 6.0f * scale, 12.0f * scale, 12.0f * scale);
+        }
+
+        auto bulbPos = juce::Point<float> (vuRect.getCentreX(), vuRect.getBottom() - 7.5f * scale);
+        float br = 3.5f * scale;
+
+        g.setColour (juce::Colour (0xff2b2b2b));
+        g.fillEllipse (bulbPos.x - br * 1.35f, bulbPos.y - br * 1.35f, br * 2.7f, br * 2.7f);
+
         if (!isBypassed)
         {
-            juce::ColourGradient bulbGlow (juce::Colour (0xffffb300).withAlpha (0.34f),
-                                           dialInner.getCentreX(), dialInner.getBottom() - 6.0f * scale,
-                                           juce::Colour (0xffff7700).withAlpha (0.04f),
-                                           dialInner.getX(), dialInner.getY(), true);
-            g.setGradientFill (bulbGlow);
-            g.fillRoundedRectangle (dialInner, 4.0f * scale);
+            g.setColour (juce::Colour (0xffff1e00).withAlpha (0.55f));
+            g.fillEllipse (bulbPos.x - br * 2.8f, bulbPos.y - br * 2.8f, br * 5.6f, br * 5.6f);
+            g.setColour (juce::Colour (0xffff2a00));
+            g.fillEllipse (bulbPos.x - br, bulbPos.y - br, br * 2.0f, br * 2.0f);
+            g.setColour (juce::Colour (0xffffccaa));
+            g.fillEllipse (bulbPos.x - br * 0.45f, bulbPos.y - br * 0.45f, br * 0.9f, br * 0.9f);
         }
         else
         {
-            g.setColour (juce::Colours::black.withAlpha (0.38f));
-            g.fillRoundedRectangle (dialInner, 4.0f * scale);
+            g.setColour (juce::Colour (0xff4a120c));
+            g.fillEllipse (bulbPos.x - br, bulbPos.y - br, br * 2.0f, br * 2.0f);
         }
-
-        // Dibujar la aguja física oscilar (-20 dB = -42 deg, +3 dB = +42 deg)
-        float normNeedle = juce::jmap (smoothedVuDb, -20.0f, 3.0f, 0.0f, 1.0f);
-        float needleAngle = juce::jmap (normNeedle, -0.74f, 0.74f); // Radianes desde vertical
-
-        auto pivot = juce::Point<float> (dialInner.getCentreX(), dialInner.getBottom() + 14.0f * scale);
-        float needleLen = dialInner.getHeight() * 0.94f;
-        auto tip = pivot.getPointOnCircumference (needleLen, needleAngle);
-
-        // Sombra de la aguja sobre la escala
-        g.setColour (juce::Colours::black.withAlpha (0.28f));
-        g.drawLine (pivot.x + 2.0f * scale, pivot.y, tip.x + 2.0f * scale, tip.y + 2.0f * scale, 1.8f * scale);
-
-        // Aguja metálica oscura
-        g.setColour (juce::Colour (0xff1a1612));
-        g.drawLine (pivot.x, pivot.y, tip.x, tip.y, 1.6f * scale);
     }
 
-    // Etiquetas LEVEL y MIX abajo a la izquierda
-    g.setColour (juce::Colour (0xff181816).withAlpha (0.90f));
-    g.setFont (juce::FontOptions (11.0f * scale, juce::Font::bold));
-    g.drawText ("LEVEL", (int) (74.0f * scale),  (int) (334.0f * scale), (int) (70.0f * scale), (int) (16.0f * scale), juce::Justification::centred);
-    g.drawText ("MIX",   (int) (172.0f * scale), (int) (334.0f * scale), (int) (70.0f * scale), (int) (16.0f * scale), juce::Justification::centred);
+    // Etiquetas grabadas LEVEL y MIX abajo a la izquierda
+    drawEngravedText (g, "LEVEL", (int) (74.0f * scale),  (int) (334.0f * scale), (int) (70.0f * scale), (int) (16.0f * scale), 11.5f * scale, juce::Justification::centred, 0.12f, true);
+    drawEngravedText (g, "MIX",   (int) (172.0f * scale), (int) (334.0f * scale), (int) (70.0f * scale), (int) (16.0f * scale), 11.5f * scale, juce::Justification::centred, 0.12f, true);
 
-    // 3. MÓDULO DERECHO V76: DISPLAY ÁMBAR TIPO UAD + ETIQUETAS (ALEMÁN / INGLÉS)
-    g.setColour (juce::Colour (0xff141412).withAlpha (0.90f));
-    g.setFont (juce::FontOptions (11.0f * scale, juce::Font::bold));
-    g.drawText (isEnglishMode ? "Gain" : "Verstarkung",
-                (int) (392.0f * scale), (int) (74.0f * scale), (int) (130.0f * scale), (int) (16.0f * scale), juce::Justification::centred);
+    // 3. MÓDULO DERECHO V76
+    juce::String gainTitle = isEnglishMode ? "GAIN" : juce::String (juce::CharPointer_UTF8 ("VERST\xC3\x84RKUNG"));
+    drawEngravedText (g, gainTitle,
+                      (int) (392.0f * scale), (int) (72.0f * scale), (int) (136.0f * scale), (int) (18.0f * scale),
+                      11.5f * scale, juce::Justification::centred, 0.10f, true);
 
-    // Ventanita iluminada estilo UAD mostrando los dB exactos (+3 a +76)
     static const char* stepLabels[12] = { "+3", "+9", "+18", "+24", "+34", "+40", "+46", "+52", "+58", "+64", "+70", "+76" };
     int stepIdx = juce::jlimit (0, 11, static_cast<int> (*audioProcessor.apvts.getRawParameterValue ("GAIN_STEP")));
 
@@ -404,24 +575,21 @@ void SaturadorAudioProcessorEditor::paint (juce::Graphics& g)
     g.fillRoundedRectangle (dbWindow, 2.0f * scale);
 
     g.setColour (juce::Colour (0xff181612));
-    g.setFont (juce::FontOptions (11.0f * scale, juce::Font::bold));
+    g.setFont (juce::FontOptions ("Bahnschrift", 11.5f * scale, juce::Font::bold));
     g.drawText (stepLabels[stepIdx], dbWindow.toNearestInt(), juce::Justification::centred);
-    g.drawText ("dB", (int) (382.0f * scale), (int) (127.0f * scale), (int) (34.0f * scale), (int) (13.0f * scale), juce::Justification::centred);
+    drawEngravedText (g, "dB", (int) (382.0f * scale), (int) (127.0f * scale), (int) (34.0f * scale), (int) (13.0f * scale), 10.5f * scale, juce::Justification::centred, 0.08f, true);
 
-    // Etiquetas de los 2 selectores negros
     juce::String flatWord = isEnglishMode ? "Flat" : "Gerade";
-    g.setFont (juce::FontOptions (10.0f * scale, juce::Font::bold));
-    g.drawText (flatWord, (int) (406.0f * scale), (int) (148.0f * scale), (int) (48.0f * scale), (int) (14.0f * scale), juce::Justification::right);
-    g.drawText ("3kHz",   (int) (470.0f * scale), (int) (148.0f * scale), (int) (42.0f * scale), (int) (14.0f * scale), juce::Justification::left);
+    drawEngravedText (g, flatWord, (int) (396.0f * scale), (int) (153.0f * scale), (int) (46.0f * scale), (int) (14.0f * scale), 10.5f * scale, juce::Justification::right, 0.04f, true);
+    drawEngravedText (g, "3kHz",   (int) (478.0f * scale), (int) (153.0f * scale), (int) (42.0f * scale), (int) (14.0f * scale), 10.5f * scale, juce::Justification::left,  0.04f, true);
 
-    g.drawText (flatWord,   (int) (382.0f * scale), (int) (242.0f * scale), (int) (46.0f * scale), (int) (14.0f * scale), juce::Justification::right);
-    g.drawText ("80Hz",     (int) (410.0f * scale), (int) (220.0f * scale), (int) (40.0f * scale), (int) (14.0f * scale), juce::Justification::right);
-    g.drawText ("300Hz",    (int) (470.0f * scale), (int) (220.0f * scale), (int) (46.0f * scale), (int) (14.0f * scale), juce::Justification::left);
-    g.drawText ("80+300Hz", (int) (486.0f * scale), (int) (242.0f * scale), (int) (60.0f * scale), (int) (14.0f * scale), juce::Justification::left);
+    drawEngravedText (g, flatWord,   (int) (378.0f * scale), (int) (244.0f * scale), (int) (44.0f * scale), (int) (14.0f * scale), 10.0f * scale, juce::Justification::right, 0.03f, true);
+    drawEngravedText (g, "80Hz",     (int) (406.0f * scale), (int) (221.0f * scale), (int) (38.0f * scale), (int) (14.0f * scale), 10.0f * scale, juce::Justification::right, 0.03f, true);
+    drawEngravedText (g, "300Hz",    (int) (476.0f * scale), (int) (221.0f * scale), (int) (44.0f * scale), (int) (14.0f * scale), 10.0f * scale, juce::Justification::left,  0.03f, true);
+    drawEngravedText (g, "80+300Hz", (int) (494.0f * scale), (int) (244.0f * scale), (int) (58.0f * scale), (int) (14.0f * scale), 10.0f * scale, juce::Justification::left,  0.03f, true);
 
-    // Grabado inferior V76 + indicador discreto de idioma
-    g.setFont (juce::FontOptions (17.0f * scale, juce::Font::bold));
-    g.drawText ("V76", (int) (345.0f * scale), (int) (298.0f * scale), (int) (225.0f * scale), (int) (22.0f * scale), juce::Justification::centred);
+    drawEngravedText (g, "V 7 6", (int) (345.0f * scale), (int) (298.0f * scale), (int) (230.0f * scale), (int) (26.0f * scale),
+                      20.0f * scale, juce::Justification::centred, 0.25f, true);
 }
 
 void SaturadorAudioProcessorEditor::paintOverChildren (juce::Graphics&)
@@ -432,32 +600,25 @@ void SaturadorAudioProcessorEditor::resized()
 {
     float scale = getWidth() / 640.0f;
 
-    // 1. Botón BYPASS circular minimalista al lado de la placa KRONOSON
-    bypassToggle.setBounds ((int) (224.0f * scale), (int) (41.0f * scale), (int) (30.0f * scale), (int) (30.0f * scale));
+    bypassToggle.setBounds ((int) (222.0f * scale), (int) (41.0f * scale), (int) (30.0f * scale), (int) (30.0f * scale));
+    vuSourceToggle.setBounds ((int) (218.0f * scale), (int) (118.0f * scale), (int) (84.0f * scale), (int) (24.0f * scale));
 
-    // 2. Selector IN | OUT del medidor VU (justo a la derecha del medidor)
-    vuSourceToggle.setBounds ((int) (222.0f * scale), (int) (118.0f * scale), (int) (68.0f * scale), (int) (24.0f * scale));
-
-    // 3. Navegador de Presets estilo UAD arriba en el marco superior
     int presetY = (int) (38.0f * scale);
     int presetH = (int) (22.0f * scale);
     prevPresetBtn.setBounds ((int) (355.0f * scale), presetY, (int) (22.0f * scale), presetH);
     presetMenuBtn.setBounds ((int) (379.0f * scale), presetY, (int) (164.0f * scale), presetH);
     nextPresetBtn.setBounds ((int) (545.0f * scale), presetY, (int) (22.0f * scale), presetH);
 
-    // 4. Palancas en dos filas limpias debajo del medidor VU
     int swH = (int) (24.0f * scale);
-    micToggle.setBounds      ((int) (66.0f * scale),  (int) (194.0f * scale), (int) (96.0f * scale), swH);
-    padToggle.setBounds      ((int) (168.0f * scale), (int) (194.0f * scale), (int) (96.0f * scale), swH);
-    phaseToggle.setBounds    ((int) (66.0f * scale),  (int) (224.0f * scale), (int) (96.0f * scale), swH);
-    autoGainToggle.setBounds ((int) (168.0f * scale), (int) (224.0f * scale), (int) (96.0f * scale), swH);
+    micToggle.setBounds      ((int) (66.0f * scale),  (int) (194.0f * scale), (int) (102.0f * scale), swH);
+    padToggle.setBounds      ((int) (172.0f * scale), (int) (194.0f * scale), (int) (102.0f * scale), swH);
+    phaseToggle.setBounds    ((int) (66.0f * scale),  (int) (224.0f * scale), (int) (102.0f * scale), swH);
+    autoGainToggle.setBounds ((int) (172.0f * scale), (int) (224.0f * scale), (int) (102.0f * scale), swH);
 
-    // 5. Perillas blancas LEVEL y MIX abajo a la izquierda
     int knobSmall = (int) (68.0f * scale);
     levelSlider.setBounds ((int) (75.0f * scale),  (int) (264.0f * scale), knobSmall, knobSmall);
     mixSlider.setBounds   ((int) (173.0f * scale), (int) (264.0f * scale), knobSmall, knobSmall);
 
-    // 6. Controles del módulo verde oliva V76
     int modKnob = (int) (48.0f * scale);
     gainSlider.setBounds  ((int) (436.0f * scale), (int) (92.0f * scale),  modKnob, modKnob);
     hiCutSlider.setBounds ((int) (436.0f * scale), (int) (166.0f * scale), modKnob, modKnob);
