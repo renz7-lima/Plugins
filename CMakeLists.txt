@@ -4,13 +4,7 @@ project(SaturadorVST VERSION 1.0.0)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-include(FetchContent)
-FetchContent_Declare(
-    JUCE
-    GIT_REPOSITORY https://github.com + /juce-framework/JUCE.git
-    GIT_TAG 8.0.4
-)
-FetchContent_MakeAvailable(JUCE)
+add_subdirectory(JUCE)
 
 juce_add_plugin(SaturadorVST
     COMPANY_NAME "RenzAudio"
