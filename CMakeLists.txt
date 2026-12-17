@@ -8,12 +8,12 @@ add_subdirectory(JUCE)
 
 juce_add_binary_data(KronosonAssets SOURCES
     fondo.png
-    logo.png
-    vu_meter.png
-    knob_white.png
-    knob_metal.png
-    knob_black.png
-    switch_up.png
+    logo.jpeg
+    vu_meter.jpeg
+    knob_white.jpeg
+    knob_metal.jpeg
+    knob_black.jpeg
+    switch_up.jpeg
 )
 
 juce_add_plugin(SaturadorVST
