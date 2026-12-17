@@ -7,15 +7,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_subdirectory(JUCE)
 
 juce_add_plugin(SaturadorVST
-    COMPANY_NAME "RenzAudio"
+    COMPANY_NAME "Kronoson"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
-    PLUGIN_MANUFACTURER_CODE Renz
-    PLUGIN_CODE Sat1
+    PLUGIN_MANUFACTURER_CODE Kron
+    PLUGIN_CODE Kv76
     FORMATS VST3
-    PRODUCT_NAME "Saturador Basico"
+    PRODUCT_NAME "Kronoson V76"
 )
 
 target_sources(SaturadorVST PRIVATE
