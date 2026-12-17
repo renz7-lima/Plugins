@@ -1,0 +1,25 @@
+name: Compilar VST3 Windows
+
+on:
+  push:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Configurar CMake
+      run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+
+    - name: Compilar VST3
+      run: cmake --build build --config Release
+
+    - name: Subir VST3 generado
+      uses: actions/upload-artifact@v4
+      with:
+        name: Saturador-Basico-VST3
+        path: build/SaturadorVST_artefacts/Release/VST3/
