@@ -55,6 +55,7 @@ juce_add_plugin(KronosonSolis
 target_sources(KronosonSolis
     PRIVATE
         Source/Parameters/ParameterLayout.cpp
+        Source/DSP/Engine/SolisDSPChain.cpp
         Source/Plugin/PluginProcessor.cpp
         Source/Plugin/PluginEditor.cpp
 )
