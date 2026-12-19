@@ -1,50 +1,82 @@
 cmake_minimum_required(VERSION 3.22)
-project(SaturadorVST VERSION 1.0.0)
 
-set(CMAKE_CXX_STANDARD 17)
+# Debe definirse antes de project() para macOS
+set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS deployment target")
+
+# Enlace estático al runtime MSVC en Windows para evitar DLLs faltantes
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
+project(KronosonSolis VERSION 0.1.0 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
-add_subdirectory(JUCE)
+# Usa submódulo local si existe; de lo contrario descarga JUCE 9.0.7 vía FetchContent
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/JUCE/CMakeLists.txt")
+    message(STATUS "Kronoson Solis: usando JUCE local en external/JUCE")
+    add_subdirectory(external/JUCE)
+else()
+    message(STATUS "Kronoson Solis: descargando JUCE 9.0.7 vía FetchContent...")
+    include(FetchContent)
+    FetchContent_Declare(
+        JUCE
+        GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+        GIT_TAG 9.0.7
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(JUCE)
+endif()
 
-juce_add_binary_data(KronosonAssets SOURCES
-    fondo.png
-    logo.jpeg
-    vu_meter.jpeg
-    knob_white.jpeg
-    knob_metal.jpeg
-    knob_black.jpeg
-    switch_up.jpeg
-)
+if(APPLE)
+    set(SOLIS_FORMATS VST3 AU Standalone)
+else()
+    set(SOLIS_FORMATS VST3 Standalone)
+endif()
 
-juce_add_plugin(SaturadorVST
+juce_add_plugin(KronosonSolis
     COMPANY_NAME "Kronoson"
+    BUNDLE_ID "com.kronoson.solis"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    COPY_PLUGIN_AFTER_BUILD FALSE
     PLUGIN_MANUFACTURER_CODE Kron
-    PLUGIN_CODE Kv76
-    FORMATS VST3
-    PRODUCT_NAME "Kronoson V76"
+    PLUGIN_CODE Sols
+    FORMATS ${SOLIS_FORMATS}
+    PRODUCT_NAME "Solis"
+    VST3_CATEGORIES Fx Distortion Filter
 )
 
-target_sources(SaturadorVST PRIVATE
-    PluginProcessor.cpp
-    PluginEditor.cpp
+target_sources(KronosonSolis
+    PRIVATE
+        Source/Parameters/ParameterLayout.cpp
+        Source/Plugin/PluginProcessor.cpp
+        Source/Plugin/PluginEditor.cpp
 )
 
-target_compile_definitions(SaturadorVST PUBLIC
-    JUCE_WEB_BROWSER=0
-    JUCE_USE_CURL=0
-    JUCE_VST3_CAN_REPLACE_VST2=0
+target_include_directories(KronosonSolis
+    PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/Source"
 )
 
-target_link_libraries(SaturadorVST PRIVATE
-    KronosonAssets
-    juce::juce_audio_utils
-    juce::juce_dsp
-PUBLIC
-    juce::juce_recommended_config_flags
-    juce::juce_recommended_lto_flags
-    juce::juce_recommended_warning_flags
+target_compile_definitions(KronosonSolis
+    PUBLIC
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0
+        JUCE_VST3_CAN_REPLACE_VST2=0
+)
+
+target_link_libraries(KronosonSolis
+    PRIVATE
+        juce::juce_audio_utils
+        juce::juce_dsp
+    PUBLIC
+        juce::juce_recommended_config_flags
+        juce::juce_recommended_lto_flags
+        juce::juce_recommended_warning_flags
 )
