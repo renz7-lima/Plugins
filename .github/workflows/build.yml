@@ -1,30 +1,86 @@
-name: Compilar VST3 Windows
+name: Build Kronoson Solis
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main, develop ]
   workflow_dispatch:
+
+# Cancela cualquier ejecución anterior de la misma rama/PR y solo compila la más reciente
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   build:
-    runs-on: windows-latest
+    name: Build & Validate (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact_name: KronosonSolis-Windows
+          - os: macos-latest
+            artifact_name: KronosonSolis-macOS
 
     steps:
-    - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
-    - name: Descargar JUCE
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: gh repo clone juce-framework/JUCE JUCE -- --depth 1 --branch 8.0.4
+      - name: Configure CMake (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: cmake -B build
 
-    - name: Configurar CMake
-      run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Configure CMake (macOS Universal)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
 
-    - name: Compilar VST3
-      run: cmake --build build --config Release
+      - name: Build Release
+        run: cmake --build build --config Release --parallel
 
-    - name: Subir VST3 generado
-      uses: actions/upload-artifact@v4
-      with:
-        name: Saturador-Basico-VST3
-        path: build/SaturadorVST_artefacts/Release/VST3/
+      - name: Validate VST3 with pluginval (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          curl.exe -fsSL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip"
+          Expand-Archive -Path pluginval.zip -DestinationPath pluginval -Force
+          $vst3 = (Get-ChildItem -Path build -Filter "Solis.vst3" -Directory -Recurse | Select-Object -First 1).FullName
+          if (-not $vst3) { throw "No se encontró Solis.vst3 en build/" }
+          .\pluginval\pluginval.exe --strictness-level 10 --timeout-ms 60000 --verbose --validate "$vst3"
+
+      - name: Validate VST3 with pluginval (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          curl -fsSL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip"
+          unzip -q pluginval.zip -d pluginval
+          PLUGINVAL_BIN="$(find pluginval -path "*/Contents/MacOS/pluginval" -type f | head -n 1)"
+          VST3_PATH="$(find build -name "Solis.vst3" -type d | head -n 1)"
+          if [ -z "$PLUGINVAL_BIN" ] || [ -z "$VST3_PATH" ]; then
+            echo "Falta pluginval o Solis.vst3"
+            exit 1
+          fi
+          "$PLUGINVAL_BIN" --strictness-level 10 --timeout-ms 60000 --verbose --validate "$VST3_PATH"
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: |
+            build/KronosonSolis_artefacts/Release/VST3/
+            build/KronosonSolis_artefacts/Release/AU/
+            build/KronosonSolis_artefacts/Release/Standalone/
+            build/KronosonSolis_artefacts/VST3/
+            build/KronosonSolis_artefacts/AU/
+            build/KronosonSolis_artefacts/Standalone/
+          if-no-files-found: error
+          retention-days: 7
