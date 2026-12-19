@@ -1,18 +1,22 @@
 #pragma once
 
+#include "DSP/Engine/SolisDSPChain.h"
+
 #include <juce_audio_processors/juce_audio_processors.h>
 
-class SolisAudioProcessor final : public juce::AudioProcessor
+#include <atomic>
+
+class SolisAudioProcessor final : public juce::AudioProcessor,
+                                  private juce::AsyncUpdater
 {
 public:
     SolisAudioProcessor();
-    ~SolisAudioProcessor() override = default;
+    ~SolisAudioProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override;
 
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
-
     bool supportsDoublePrecisionProcessing() const override { return true; }
 
     void processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages) override;
@@ -42,11 +46,43 @@ public:
     juce::AudioProcessorValueTreeState& getAPVTS() noexcept { return apvts; }
     const juce::AudioProcessorValueTreeState& getAPVTS() const noexcept { return apvts; }
 
+    const Solis::DSP::MeterBridge& getMeterBridge() const noexcept { return dspChain.getMeterBridge(); }
+
+    // Ajustes globales no automables (persistidos en ValueTree "SETTINGS")
+    void setOversamplingSettings (int rtFactorIdx, int offlineFactorIdx, int filterTypeIdx) noexcept;
+    int getOsFactorRtIdx() const noexcept      { return osFactorRtIdx.load (std::memory_order_relaxed); }
+    int getOsFactorOfflineIdx() const noexcept { return osFactorOfflineIdx.load (std::memory_order_relaxed); }
+    int getOsFilterTypeIdx() const noexcept    { return osFilterTypeIdx.load (std::memory_order_relaxed); }
+
 private:
+    void handleAsyncUpdate() override;
+    Solis::DSP::ProcessParams gatherParams() const noexcept;
+
     template <typename SampleType>
-    void processPassThrough (juce::AudioBuffer<SampleType>& buffer) noexcept;
+    void processAudio (juce::AudioBuffer<SampleType>& buffer) noexcept;
 
     juce::AudioProcessorValueTreeState apvts;
+    Solis::DSP::SolisDSPChain dspChain;
+
+    // Punteros atómicos cacheados (cero búsquedas por string en processBlock)
+    std::atomic<float>* pBypass        = nullptr;
+    std::atomic<float>* pDeltaListen   = nullptr;
+    std::atomic<float>* pInputMode     = nullptr;
+    std::atomic<float>* pInputPad      = nullptr;
+    std::atomic<float>* pInputTrimDb   = nullptr;
+    std::atomic<float>* pPolarity      = nullptr;
+    std::atomic<float>* pVuRefDbfs     = nullptr;
+    std::atomic<float>* pChannelMode   = nullptr;
+    std::atomic<float>* pMixPercent    = nullptr;
+    std::atomic<float>* pDcBlockerHz   = nullptr;
+    std::atomic<float>* pOutputLevelDb = nullptr;
+    std::atomic<float>* pAutoGainMode  = nullptr;
+    std::atomic<float>* pSafetyLimiter = nullptr;
+
+    std::atomic<int> osFactorRtIdx      { 2 }; // 4x default RT
+    std::atomic<int> osFactorOfflineIdx { 3 }; // 8x default Offline
+    std::atomic<int> osFilterTypeIdx    { 0 }; // 0 = FIR Equiripple
+    std::atomic<int> lastReportedLatency { -1 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SolisAudioProcessor)
 };
