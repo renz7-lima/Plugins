@@ -47,6 +47,9 @@ jobs:
       - name: Build Release
         run: cmake --build build --config Release --parallel
 
+      - name: Run C++20 DSP Tests
+        run: ctest --test-dir build -C Release --output-on-failure
+
       - name: Validate VST3 with pluginval (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
