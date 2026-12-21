@@ -81,3 +81,20 @@ target_link_libraries(KronosonSolis
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags
 )
+option(SOLIS_BUILD_TESTS "Build standalone C++20 DSP unit tests" ON)
+if(SOLIS_BUILD_TESTS)
+    enable_testing()
+    add_executable(PentodeCurveTests
+        Tests/PentodeCurveTests.cpp
+    )
+    target_include_directories(PentodeCurveTests
+        PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/Source"
+    )
+    if(MSVC)
+        target_compile_options(PentodeCurveTests PRIVATE /W4)
+    else()
+        target_compile_options(PentodeCurveTests PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+    add_test(NAME PentodeCurveTests COMMAND PentodeCurveTests)
+endif()
