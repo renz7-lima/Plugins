@@ -21,7 +21,6 @@ namespace Solis::DSP
         return 10.0;
     }
 
-    // Limitador de seguridad transparente hasta 0.85 (-1.4 dBFS) con rodilla suave hasta 1.0 (0 dBFS)
     double SolisDSPChain::applySafetySoftKnee (double x) noexcept
     {
         constexpr double kKnee = 0.85;
@@ -53,7 +52,7 @@ namespace Solis::DSP
 
             for (int stage = 0; stage < kNumOsStages; ++stage)
             {
-                const auto factorExp = static_cast<std::size_t> (stage + 1); // 1->2x, 2->4x, 3->8x, 4->16x
+                const auto factorExp = static_cast<std::size_t> (stage + 1);
                 auto os = std::make_unique<juce::dsp::Oversampling<double>> (
                     static_cast<std::size_t> (preparedNumChannels),
                     factorExp,
@@ -74,6 +73,8 @@ namespace Solis::DSP
         for (int ch = 0; ch < kMaxChannels; ++ch)
         {
             const auto idx = static_cast<std::size_t> (ch);
+            inputFilters[idx].prepare (hostSampleRate);
+            passiveEq[idx].prepare (hostSampleRate);
             dcBlockers[idx].prepare (hostSampleRate, currentDcCutoffHz);
             vuIn[idx].prepare (hostSampleRate);
             vuOut[idx].prepare (hostSampleRate);
@@ -103,7 +104,7 @@ namespace Solis::DSP
         activeOsFilterTypeIdx = 0;
         activeOsFactor        = 1;
         currentLatencySamples = 0;
-        selectOversampler (2, 0); // default inicial 4x FIR
+        selectOversampler (2, 0);
 
         reset();
     }
@@ -120,6 +121,8 @@ namespace Solis::DSP
         for (int ch = 0; ch < kMaxChannels; ++ch)
         {
             const auto idx = static_cast<std::size_t> (ch);
+            inputFilters[idx].reset();
+            passiveEq[idx].reset();
             dcBlockers[idx].reset();
             vuIn[idx].reset();
             vuOut[idx].reset();
@@ -165,8 +168,13 @@ namespace Solis::DSP
         latencyCompensator.setDelaySamples (static_cast<std::size_t> (std::max (0, currentLatencySamples)));
 
         const double osSampleRate = hostSampleRate * static_cast<double> (activeOsFactor);
-        for (auto& dc : dcBlockers)
-            dc.prepare (osSampleRate, currentDcCutoffHz);
+        for (int ch = 0; ch < kMaxChannels; ++ch)
+        {
+            const auto idx = static_cast<std::size_t> (ch);
+            inputFilters[idx].prepare (osSampleRate);
+            passiveEq[idx].prepare (osSampleRate);
+            dcBlockers[idx].prepare (osSampleRate, currentDcCutoffHz);
+        }
 
         meterBridge.latencySamples.store (currentLatencySamples, std::memory_order_relaxed);
         meterBridge.activeOsFactor.store (activeOsFactor, std::memory_order_relaxed);
@@ -188,18 +196,24 @@ namespace Solis::DSP
                 dc.setCutoff (currentDcCutoffHz);
         }
 
+        for (int ch = 0; ch < numChannels; ++ch)
+        {
+            const auto idx = static_cast<std::size_t> (ch);
+            inputFilters[idx].configure (params.v76Model, params.inputFixedFilters);
+            passiveEq[idx].configure (params.v76Model, params.lowCut, params.highCut, params.inductorCore);
+        }
+
         const double padDb = (params.inputPad == InputPad::Pad20dB) ? -20.0
                            : (params.inputPad == InputPad::Pad28dB) ? -28.0
                            : 0.0;
-        // Nota Fase 1: InputMode (Line/Mic) se activa físicamente al conectar BV 511 y válvulas en Fases 4–5
-        const double targetInputGain    = dbToGain (params.inputTrimDb + padDb);
-        const double targetPolarity     = params.polarityInv ? -1.0 : 1.0;
-        const double targetOutputGain   = (params.outputLevelDb <= kOutputMuteFloorDb + 0.05)
-                                            ? 0.0
-                                            : dbToGain (params.outputLevelDb);
-        const double targetMix          = std::clamp (params.mixPercent * 0.01, 0.0, 1.0);
-        const double targetDelta        = params.deltaListen ? 1.0 : 0.0;
-        const double targetBypass       = params.bypass ? 1.0 : 0.0;
+        const double targetInputGain  = dbToGain (params.inputTrimDb + padDb);
+        const double targetPolarity   = params.polarityInv ? -1.0 : 1.0;
+        const double targetOutputGain = (params.outputLevelDb <= kOutputMuteFloorDb + 0.05)
+                                          ? 0.0
+                                          : dbToGain (params.outputLevelDb);
+        const double targetMix        = std::clamp (params.mixPercent * 0.01, 0.0, 1.0);
+        const double targetDelta      = params.deltaListen ? 1.0 : 0.0;
+        const double targetBypass     = params.bypass ? 1.0 : 0.0;
 
         if (params.autoGainMode != AutoGainMode::LockRef)
             lockRefCaptured = false;
@@ -209,7 +223,6 @@ namespace Solis::DSP
         double* wetL = wetBuffer.getWritePointer (0);
         double* wetR = (numChannels > 1) ? wetBuffer.getWritePointer (1) : nullptr;
 
-        // 1. Entrada: sanitización, medidores IN, retardo Dry y codificación StereoMatrix
         double blockRmsInSum = 0.0;
         for (int i = 0; i < numSamples; ++i)
         {
@@ -232,7 +245,6 @@ namespace Solis::DSP
                 blockRmsInSum += rmsIn[0].getEnvelope();
             }
 
-            // Camino DRY alineado exactamente a la latencia del oversampling
             double d0 = latencyCompensator.processSample (0, inL);
             double d1 = (dryR != nullptr) ? latencyCompensator.processSample (1, inR) : d0;
             latencyCompensator.advance();
@@ -255,21 +267,33 @@ namespace Solis::DSP
             wetL[i] = w0;
         }
 
-        // 2. Sección sobremuestreada (en Fases 3–5 alojará filtros V76, transformadores y pentodos)
         juce::dsp::AudioBlock<double> wetBlock (wetBuffer.getArrayOfWritePointers(),
                                                 static_cast<std::size_t> (numChannels),
                                                 static_cast<std::size_t> (numSamples));
 
-        auto runCore = [this] (juce::dsp::AudioBlock<double>& block) noexcept
+        const bool eqInterStage = (params.filterLocation == FilterLocation::AuthenticInterStage);
+
+        auto runCore = [this, eqInterStage] (juce::dsp::AudioBlock<double>& block) noexcept
         {
-            const auto chCount = block.getNumChannels();
+            const auto chCount  = block.getNumChannels();
             const auto nSamples = block.getNumSamples();
             for (std::size_t ch = 0; ch < chCount; ++ch)
             {
-                auto* ptr = block.getChannelPointer (ch);
-                auto& dc = dcBlockers[ch];
+                auto* ptr   = block.getChannelPointer (ch);
+                auto& inFlt = inputFilters[ch];
+                auto& eq    = passiveEq[ch];
+                auto& dc    = dcBlockers[ch];
+
                 for (std::size_t i = 0; i < nSamples; ++i)
-                    ptr[i] = dc.process (ptr[i]);
+                {
+                    double s = inFlt.processSample (ptr[i]);
+                    if (eqInterStage)
+                        s = eq.processSample (s);
+                    // Fases 4-5: BV 511, 3x EF804S + E83F + NFB solver, BV 512
+                    if (!eqInterStage)
+                        s = eq.processSample (s);
+                    ptr[i] = dc.process (s);
+                }
             }
         };
 
@@ -290,7 +314,6 @@ namespace Solis::DSP
             }
         }
 
-        // 3. Seguimiento RMS post-núcleo para Auto-Gain dinámico / Lock Ref
         double blockRmsWetSum = 0.0;
         for (int i = 0; i < numSamples; ++i)
         {
@@ -310,7 +333,7 @@ namespace Solis::DSP
         const double avgRmsWet = blockRmsWetSum / static_cast<double> (numSamples);
 
         double targetAutoGain = 1.0;
-        constexpr double kMinRmsFloor = 1.0e-3; // -60 dBFS
+        constexpr double kMinRmsFloor = 1.0e-3;
         if (params.autoGainMode == AutoGainMode::DynamicRMS)
         {
             if (avgRmsIn > kMinRmsFloor && avgRmsWet > kMinRmsFloor)
@@ -325,9 +348,7 @@ namespace Solis::DSP
             }
             targetAutoGain = lockRefGain;
         }
-        // Nota Fase 1: en modo Static targetAutoGain = 1.0 hasta conectar la ganancia real V76 en Fase 5
 
-        // 4. Nivel de salida, Mix / Delta Δ, decode StereoMatrix, Bypass y Safety Limiter
         for (int i = 0; i < numSamples; ++i)
         {
             const double autoG  = autoGainSmoother.process (targetAutoGain);
@@ -375,7 +396,6 @@ namespace Solis::DSP
             }
         }
 
-        // 5. Publicación lock-free de mediciones hacia UI
         const double peakInMax  = (numChannels > 1) ? std::max (peakIn[0].getPeakLinear(),  peakIn[1].getPeakLinear())
                                                     : peakIn[0].getPeakLinear();
         const double peakOutMax = (numChannels > 1) ? std::max (peakOut[0].getPeakLinear(), peakOut[1].getPeakLinear())
