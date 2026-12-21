@@ -48,7 +48,6 @@ public:
 
     const Solis::DSP::MeterBridge& getMeterBridge() const noexcept { return dspChain.getMeterBridge(); }
 
-    // Ajustes globales no automables (persistidos en ValueTree "SETTINGS")
     void setOversamplingSettings (int rtFactorIdx, int offlineFactorIdx, int filterTypeIdx) noexcept;
     int getOsFactorRtIdx() const noexcept      { return osFactorRtIdx.load (std::memory_order_relaxed); }
     int getOsFactorOfflineIdx() const noexcept { return osFactorOfflineIdx.load (std::memory_order_relaxed); }
@@ -64,24 +63,29 @@ private:
     juce::AudioProcessorValueTreeState apvts;
     Solis::DSP::SolisDSPChain dspChain;
 
-    // Punteros atómicos cacheados (cero búsquedas por string en processBlock)
-    std::atomic<float>* pBypass        = nullptr;
-    std::atomic<float>* pDeltaListen   = nullptr;
-    std::atomic<float>* pInputMode     = nullptr;
-    std::atomic<float>* pInputPad      = nullptr;
-    std::atomic<float>* pInputTrimDb   = nullptr;
-    std::atomic<float>* pPolarity      = nullptr;
-    std::atomic<float>* pVuRefDbfs     = nullptr;
-    std::atomic<float>* pChannelMode   = nullptr;
-    std::atomic<float>* pMixPercent    = nullptr;
-    std::atomic<float>* pDcBlockerHz   = nullptr;
-    std::atomic<float>* pOutputLevelDb = nullptr;
-    std::atomic<float>* pAutoGainMode  = nullptr;
-    std::atomic<float>* pSafetyLimiter = nullptr;
+    std::atomic<float>* pBypass            = nullptr;
+    std::atomic<float>* pDeltaListen       = nullptr;
+    std::atomic<float>* pV76Model          = nullptr;
+    std::atomic<float>* pInputMode         = nullptr;
+    std::atomic<float>* pInputPad          = nullptr;
+    std::atomic<float>* pInputTrimDb       = nullptr;
+    std::atomic<float>* pPolarity          = nullptr;
+    std::atomic<float>* pVuRefDbfs         = nullptr;
+    std::atomic<float>* pInputFixedFilters = nullptr;
+    std::atomic<float>* pHighCut           = nullptr;
+    std::atomic<float>* pLowCut            = nullptr;
+    std::atomic<float>* pInductorCore      = nullptr;
+    std::atomic<float>* pFilterLocation    = nullptr;
+    std::atomic<float>* pChannelMode       = nullptr;
+    std::atomic<float>* pMixPercent        = nullptr;
+    std::atomic<float>* pDcBlockerHz       = nullptr;
+    std::atomic<float>* pOutputLevelDb     = nullptr;
+    std::atomic<float>* pAutoGainMode      = nullptr;
+    std::atomic<float>* pSafetyLimiter     = nullptr;
 
-    std::atomic<int> osFactorRtIdx      { 2 }; // 4x default RT
-    std::atomic<int> osFactorOfflineIdx { 3 }; // 8x default Offline
-    std::atomic<int> osFilterTypeIdx    { 0 }; // 0 = FIR Equiripple
+    std::atomic<int> osFactorRtIdx       { 2 };
+    std::atomic<int> osFactorOfflineIdx  { 3 };
+    std::atomic<int> osFilterTypeIdx     { 0 };
     std::atomic<int> lastReportedLatency { -1 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SolisAudioProcessor)
