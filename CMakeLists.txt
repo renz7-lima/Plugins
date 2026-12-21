@@ -1,9 +1,7 @@
 cmake_minimum_required(VERSION 3.22)
 
-# Debe definirse antes de project() para macOS
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS deployment target")
 
-# Enlace estático al runtime MSVC en Windows para evitar DLLs faltantes
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endif()
@@ -14,12 +12,9 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-# Usa submódulo local si existe; de lo contrario descarga JUCE 9.0.7 vía FetchContent
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/JUCE/CMakeLists.txt")
-    message(STATUS "Kronoson Solis: usando JUCE local en external/JUCE")
     add_subdirectory(external/JUCE)
 else()
-    message(STATUS "Kronoson Solis: descargando JUCE 9.0.7 vía FetchContent...")
     include(FetchContent)
     FetchContent_Declare(
         JUCE
@@ -55,6 +50,8 @@ juce_add_plugin(KronosonSolis
 target_sources(KronosonSolis
     PRIVATE
         Source/Parameters/ParameterLayout.cpp
+        Source/DSP/Filters/V76InputFilters.cpp
+        Source/DSP/Filters/V76PassiveEQ.cpp
         Source/DSP/Engine/SolisDSPChain.cpp
         Source/Plugin/PluginProcessor.cpp
         Source/Plugin/PluginEditor.cpp
@@ -81,20 +78,31 @@ target_link_libraries(KronosonSolis
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags
 )
+
 option(SOLIS_BUILD_TESTS "Build standalone C++20 DSP unit tests" ON)
 if(SOLIS_BUILD_TESTS)
     enable_testing()
+
     add_executable(PentodeCurveTests
         Tests/PentodeCurveTests.cpp
     )
-    target_include_directories(PentodeCurveTests
-        PRIVATE
-            "${CMAKE_CURRENT_SOURCE_DIR}/Source"
+    target_include_directories(PentodeCurveTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+
+    add_executable(PassiveFilterTests
+        Tests/PassiveFilterTests.cpp
+        Source/DSP/Filters/V76InputFilters.cpp
+        Source/DSP/Filters/V76PassiveEQ.cpp
     )
+    target_include_directories(PassiveFilterTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+
     if(MSVC)
-        target_compile_options(PentodeCurveTests PRIVATE /W4)
+        target_compile_options(PentodeCurveTests  PRIVATE /W4)
+        target_compile_options(PassiveFilterTests PRIVATE /W4)
     else()
-        target_compile_options(PentodeCurveTests PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(PentodeCurveTests  PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(PassiveFilterTests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
-    add_test(NAME PentodeCurveTests COMMAND PentodeCurveTests)
+
+    add_test(NAME PentodeCurveTests  COMMAND PentodeCurveTests)
+    add_test(NAME PassiveFilterTests COMMAND PassiveFilterTests)
 endif()
