@@ -4,6 +4,8 @@
 #include "DSP/Core/EnvelopeRMSDetector.h"
 #include "DSP/Core/LatencyCompensator.h"
 #include "DSP/Core/ParamSmoother.h"
+#include "DSP/Filters/V76InputFilters.h"
+#include "DSP/Filters/V76PassiveEQ.h"
 #include "DSP/Metering/MeterBridge.h"
 #include "DSP/Metering/TruePeakMeter.h"
 #include "DSP/Metering/VUBallistics.h"
@@ -19,25 +21,30 @@ namespace Solis::DSP
 {
     struct ProcessParams
     {
-        bool          bypass        = false;
-        bool          deltaListen   = false;
-        InputMode     inputMode     = InputMode::Mic;
-        InputPad      inputPad      = InputPad::Off;
-        double        inputTrimDb   = 0.0;
-        bool          polarityInv   = false;
-        double        vuRefDbfs     = -18.0;
-        ChannelMode   channelMode   = ChannelMode::StereoLinked;
-        double        mixPercent    = 100.0;
-        DCBlockerMode dcBlockerMode = DCBlockerMode::Hz10;
-        double        outputLevelDb = 0.0;
-        AutoGainMode  autoGainMode  = AutoGainMode::Static;
-        bool          safetyLimiter = false;
+        bool           bypass            = false;
+        bool           deltaListen       = false;
+        V76Model       v76Model          = V76Model::V76_80;
+        InputMode      inputMode         = InputMode::Mic;
+        InputPad       inputPad          = InputPad::Off;
+        double         inputTrimDb       = 0.0;
+        bool           polarityInv       = false;
+        double         vuRefDbfs         = -18.0;
+        bool           inputFixedFilters = true;
+        HighCutOption  highCut           = HighCutOption::Flat;
+        LowCutOption   lowCut            = LowCutOption::Flat;
+        InductorCore   inductorCore      = InductorCore::Ferrite;
+        FilterLocation filterLocation    = FilterLocation::AuthenticInterStage;
+        ChannelMode    channelMode       = ChannelMode::StereoLinked;
+        double         mixPercent        = 100.0;
+        DCBlockerMode  dcBlockerMode     = DCBlockerMode::Hz10;
+        double         outputLevelDb     = 0.0;
+        AutoGainMode   autoGainMode      = AutoGainMode::Static;
+        bool           safetyLimiter     = false;
 
-        // Settings no automables (factorIdx: 0=1x, 1=2x, 2=4x, 3=8x, 4=16x)
-        int           osFactorRtIdx      = 2; // 4x default en tiempo real
-        int           osFactorOfflineIdx = 3; // 8x default en offline render
-        int           osFilterTypeIdx    = 0; // 0=FIR linear phase, 1=Polyphase IIR
-        bool          osMaxQuality       = true;
+        int            osFactorRtIdx      = 2;
+        int            osFactorOfflineIdx = 3;
+        int            osFilterTypeIdx    = 0;
+        bool           osMaxQuality       = true;
     };
 
     class SolisDSPChain
@@ -48,7 +55,6 @@ namespace Solis::DSP
         void prepare (double sampleRate, int maxBlockSize, int numChannels, bool maxQuality);
         void reset() noexcept;
 
-        // Procesa en sub-bloques <= preparedMaxBlockSize; nunca asigna memoria
         template <typename SampleType>
         void process (juce::AudioBuffer<SampleType>& buffer,
                       const ProcessParams& params,
@@ -62,9 +68,9 @@ namespace Solis::DSP
         const MeterBridge& getMeterBridge() const noexcept { return meterBridge; }
 
     private:
-        static constexpr int kMaxChannels = 2;
-        static constexpr int kNumFilterTypes = 2; // 0=FIR, 1=IIR
-        static constexpr int kNumOsStages    = 4; // 2x, 4x, 8x, 16x
+        static constexpr int kMaxChannels    = 2;
+        static constexpr int kNumFilterTypes = 2;
+        static constexpr int kNumOsStages    = 4;
 
         void selectOversampler (int factorIdx, int filterTypeIdx) noexcept;
         static double getDcCutoffHz (DCBlockerMode mode) noexcept;
@@ -76,22 +82,23 @@ namespace Solis::DSP
         int    preparedNumChannels  = 2;
         bool   preparedMaxQuality   = true;
 
-        int activeOsFilterTypeIdx   = 0;
-        int activeOsFactorIdx       = 0;
-        int activeOsFactor          = 1;
-        int currentLatencySamples   = 0;
-        double currentDcCutoffHz    = 10.0;
+        int    activeOsFilterTypeIdx = 0;
+        int    activeOsFactorIdx     = 0;
+        int    activeOsFactor        = 1;
+        int    currentLatencySamples = 0;
+        double currentDcCutoffHz     = 10.0;
 
-        bool   lockRefCaptured      = false;
-        double lockRefGain          = 1.0;
+        bool   lockRefCaptured = false;
+        double lockRefGain     = 1.0;
 
-        // [filterType][stageIdx: 0->2x, 1->4x, 2->8x, 3->16x]
         std::array<std::array<std::unique_ptr<juce::dsp::Oversampling<double>>, kNumOsStages>, kNumFilterTypes> oversamplers;
 
         juce::AudioBuffer<double> dryBuffer;
         juce::AudioBuffer<double> wetBuffer;
 
         LatencyCompensator latencyCompensator;
+        std::array<V76InputFilters, kMaxChannels>     inputFilters;
+        std::array<V76PassiveEQ, kMaxChannels>        passiveEq;
         std::array<DCBlocker, kMaxChannels>           dcBlockers;
         std::array<VUBallistics, kMaxChannels>        vuIn;
         std::array<VUBallistics, kMaxChannels>        vuOut;
