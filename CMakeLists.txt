@@ -57,6 +57,9 @@ target_sources(KronosonSolis
         Source/DSP/Filters/V76InputFilters.cpp
         Source/DSP/Filters/V76PassiveEQ.cpp
         Source/DSP/Engine/SolisDSPChain.cpp
+        Source/UI/SolisLookAndFeel.cpp
+        Source/UI/VUMeterComponent.cpp
+        Source/UI/SettingsOverlay.cpp
         Source/Plugin/PluginProcessor.cpp
         Source/Plugin/PluginEditor.cpp
 )
