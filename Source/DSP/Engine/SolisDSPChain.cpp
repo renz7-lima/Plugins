@@ -75,6 +75,7 @@ namespace Solis::DSP
             const auto idx = static_cast<std::size_t> (ch);
             bv511[idx].prepare (hostSampleRate);
             bv512[idx].prepare (hostSampleRate);
+            tubeAmp[idx].prepare (hostSampleRate);
             inputFilters[idx].prepare (hostSampleRate);
             passiveEq[idx].prepare (hostSampleRate);
             dcBlockers[idx].prepare (hostSampleRate, currentDcCutoffHz);
@@ -125,6 +126,7 @@ namespace Solis::DSP
             const auto idx = static_cast<std::size_t> (ch);
             bv511[idx].reset();
             bv512[idx].reset();
+            tubeAmp[idx].reset();
             inputFilters[idx].reset();
             passiveEq[idx].reset();
             dcBlockers[idx].reset();
@@ -177,6 +179,7 @@ namespace Solis::DSP
             const auto idx = static_cast<std::size_t> (ch);
             bv511[idx].prepare (osSampleRate);
             bv512[idx].prepare (osSampleRate);
+            tubeAmp[idx].prepare (osSampleRate);
             inputFilters[idx].prepare (osSampleRate);
             passiveEq[idx].prepare (osSampleRate);
             dcBlockers[idx].prepare (osSampleRate, currentDcCutoffHz);
@@ -208,6 +211,7 @@ namespace Solis::DSP
             const auto idx = static_cast<std::size_t> (ch);
             bv511[idx].configure (params.v76Model, isMicMode);
             bv512[idx].configure (params.v76Model);
+            tubeAmp[idx].configure (params.v76Model);
             inputFilters[idx].configure (params.v76Model, params.inputFixedFilters);
             passiveEq[idx].configure (params.v76Model, params.lowCut, params.highCut, params.inductorCore);
         }
@@ -291,6 +295,7 @@ namespace Solis::DSP
                 auto* ptr   = block.getChannelPointer (ch);
                 auto& xfIn  = bv511[ch];
                 auto& xfOut = bv512[ch];
+                auto& amp   = tubeAmp[ch];
                 auto& inFlt = inputFilters[ch];
                 auto& eq    = passiveEq[ch];
                 auto& dc    = dcBlockers[ch];
@@ -299,12 +304,17 @@ namespace Solis::DSP
                 {
                     double s = xfIn.processSample (ptr[i]);
                     s = inFlt.processSample (s);
+
                     if (eqInterStage)
-                        s = eq.processSample (s);
-                    // Fase 5: 3x EF804S + E83F + NFB solver
+                        s = amp.processSample (s, [&eq] (double inter) noexcept { return eq.processSample (inter); });
+                    else
+                        s = amp.processSample (s);
+
                     s = xfOut.processSample (s);
+
                     if (!eqInterStage)
                         s = eq.processSample (s);
+
                     ptr[i] = dc.process (s);
                 }
             }
