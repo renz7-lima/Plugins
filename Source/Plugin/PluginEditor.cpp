@@ -24,6 +24,29 @@ SolisAudioProcessorEditor::SolisAudioProcessorEditor (SolisAudioProcessor& proce
     populateChoiceBox (modelBox, Solis::ParamIDs::v76Model);
     addAndMakeVisible (modelBox);
 
+    auto& pm = processor.getPresetManager();
+    for (int i = 0; i < pm.getNumFactoryPresets(); ++i)
+        presetBox.addItem (pm.getFactoryPresetName (i), i + 1);
+    presetBox.setTextWhenNothingSelected (pm.getActivePresetName());
+    presetBox.onChange = [this]
+    {
+        const int idx = presetBox.getSelectedItemIndex();
+        if (idx >= 0 && idx < processor.getNumPrograms())
+        {
+            processor.setCurrentProgram (idx);
+            lastPresetIdx = idx;
+            updateModelDependentUI();
+        }
+    };
+    addAndMakeVisible (presetBox);
+
+    presetPrevBtn.onClick = [this] { stepPreset (-1); };
+    presetNextBtn.onClick = [this] { stepPreset (1); };
+    presetSaveBtn.onClick = [this] { showPresetMenu(); };
+    addAndMakeVisible (presetPrevBtn);
+    addAndMakeVisible (presetNextBtn);
+    addAndMakeVisible (presetSaveBtn);
+
     bypassBtn.setClickingTogglesState (true);
     bypassBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (Solis::UI::Palette::bypassRed));
     addAndMakeVisible (bypassBtn);
@@ -176,6 +199,7 @@ SolisAudioProcessorEditor::SolisAudioProcessorEditor (SolisAudioProcessor& proce
     setSize (static_cast<int> (kBaseWidth), static_cast<int> (kBaseHeight));
 
     updateModelDependentUI();
+    updatePresetUI();
     updateOsSummary();
     startTimerHz (30);
 }
@@ -183,7 +207,80 @@ SolisAudioProcessorEditor::SolisAudioProcessorEditor (SolisAudioProcessor& proce
 SolisAudioProcessorEditor::~SolisAudioProcessorEditor()
 {
     stopTimer();
+    presetChooser.reset();
     setLookAndFeel (nullptr);
+}
+
+void SolisAudioProcessorEditor::stepPreset (int delta)
+{
+    const int count = processor.getNumPrograms();
+    if (count <= 0)
+        return;
+
+    const int current = processor.getPresetManager().getCurrentPresetIndex();
+    const int next = (current < 0)
+        ? ((delta >= 0) ? 0 : (count - 1))
+        : (current + delta + count) % count;
+
+    processor.setCurrentProgram (next);
+    updatePresetUI();
+    updateModelDependentUI();
+}
+
+void SolisAudioProcessorEditor::showPresetMenu()
+{
+    juce::PopupMenu menu;
+    menu.addItem (1, "Save Preset...");
+    menu.addItem (2, "Load Preset...");
+    menu.addSeparator();
+    menu.addItem (3, "Open Presets Folder");
+
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presetSaveBtn),
+        [safeThis = juce::Component::SafePointer<SolisAudioProcessorEditor> (this)] (int result)
+        {
+            if (safeThis == nullptr || result == 0)
+                return;
+
+            const auto dir = safeThis->processor.getPresetManager().getUserPresetsDirectory();
+
+            if (result == 3)
+            {
+                dir.revealToUser();
+                return;
+            }
+
+            const bool isSave = (result == 1);
+            const auto flags = isSave
+                ? (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::warnAboutOverwriting)
+                : (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles);
+
+            safeThis->presetChooser = std::make_unique<juce::FileChooser> (
+                isSave ? "Save Solis Preset" : "Load Solis Preset",
+                dir,
+                "*.solispreset");
+
+            safeThis->presetChooser->launchAsync (flags,
+                [safeThis, isSave] (const juce::FileChooser& chooser)
+                {
+                    if (safeThis == nullptr)
+                        return;
+
+                    const auto file = chooser.getResult();
+                    if (file == juce::File())
+                        return;
+
+                    if (isSave)
+                        (void) safeThis->processor.saveUserPreset (file);
+                    else if (safeThis->processor.loadUserPreset (file))
+                    {
+                        safeThis->lastPresetIdx = -2;
+                        safeThis->updatePresetUI();
+                        safeThis->updateModelDependentUI();
+                        if (safeThis->settingsOverlay.isVisible())
+                            safeThis->settingsOverlay.syncFromProcessor();
+                    }
+                });
+        });
 }
 
 void SolisAudioProcessorEditor::populateChoiceBox (juce::ComboBox& box, const juce::String& paramID) const
@@ -232,10 +329,28 @@ void SolisAudioProcessorEditor::timerCallback()
                           meters.peakOutDb.load (std::memory_order_relaxed));
 
     updateModelDependentUI();
+    updatePresetUI();
     updateOsSummary();
 
     if (settingsOverlay.isVisible())
         settingsOverlay.refreshStatus();
+}
+
+void SolisAudioProcessorEditor::updatePresetUI()
+{
+    const auto& pm = processor.getPresetManager();
+    const int idx = pm.getCurrentPresetIndex();
+    if (idx == lastPresetIdx)
+        return;
+
+    lastPresetIdx = idx;
+    if (idx >= 0 && idx < pm.getNumFactoryPresets())
+        presetBox.setSelectedItemIndex (idx, juce::dontSendNotification);
+    else
+    {
+        presetBox.setSelectedItemIndex (-1, juce::dontSendNotification);
+        presetBox.setTextWhenNothingSelected (pm.getActivePresetName());
+    }
 }
 
 void SolisAudioProcessorEditor::updateModelDependentUI()
@@ -300,16 +415,13 @@ void SolisAudioProcessorEditor::paint (juce::Graphics& g)
     g.drawHorizontalLine (static_cast<int> (headerRect.getBottom()) - 1, 0.0f, bounds.getRight());
 
     // Brand silkscreen
-    const auto brandArea = scaledRect (24, 10, 224, 36);
     g.setColour (juce::Colour (Solis::UI::Palette::silkCream));
     g.setFont (juce::Font (juce::FontOptions (20.0f, juce::Font::bold)));
-    g.drawText ("SOLIS", brandArea.withWidth (brandArea.getWidth() / 2), juce::Justification::centredLeft, false);
+    g.drawText ("SOLIS", scaledRect (24, 10, 72, 36), juce::Justification::centredLeft, false);
 
     g.setColour (juce::Colour (Solis::UI::Palette::brassAccent));
     g.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::bold)));
-    g.drawText ("KRONOSON V76",
-                brandArea.withTrimmedLeft (brandArea.getWidth() / 2 - 26),
-                juce::Justification::centredLeft, false);
+    g.drawText ("KRONOSON V76", scaledRect (96, 10, 110, 36), juce::Justification::centredLeft, false);
 
     // Rack bay panels
     auto drawBay = [&] (int x, int y, int w, int h, const juce::String& title)
@@ -353,11 +465,15 @@ void SolisAudioProcessorEditor::paint (juce::Graphics& g)
 void SolisAudioProcessorEditor::resized()
 {
     // Header
-    modelBox.setBounds     (scaledRect (258, 13, 128, 30));
-    bypassBtn.setBounds    (scaledRect (616, 14, 72,  28));
-    deltaBtn.setBounds     (scaledRect (696, 14, 66,  28));
-    osBadgeLabel.setBounds (scaledRect (770, 14, 108, 28));
-    settingsBtn.setBounds  (scaledRect (886, 14, 50,  28));
+    modelBox.setBounds      (scaledRect (214, 13, 114, 30));
+    presetPrevBtn.setBounds (scaledRect (342, 14, 24,  28));
+    presetBox.setBounds     (scaledRect (369, 14, 152, 28));
+    presetNextBtn.setBounds (scaledRect (524, 14, 24,  28));
+    presetSaveBtn.setBounds (scaledRect (554, 14, 48,  28));
+    bypassBtn.setBounds     (scaledRect (616, 14, 72,  28));
+    deltaBtn.setBounds      (scaledRect (696, 14, 66,  28));
+    osBadgeLabel.setBounds  (scaledRect (770, 14, 108, 28));
+    settingsBtn.setBounds   (scaledRect (886, 14, 50,  28));
 
     // VU meters
     vuInMeter.setBounds  (scaledRect (24,  68, 412, 152));
