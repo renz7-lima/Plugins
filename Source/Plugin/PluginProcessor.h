@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DSP/Engine/SolisDSPChain.h"
+#include "Presets/PresetManager.h"
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
@@ -32,8 +33,8 @@ public:
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override { return 0.0; }
 
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
+    int getNumPrograms() override;
+    int getCurrentProgram() override;
     void setCurrentProgram (int index) override;
     const juce::String getProgramName (int index) override;
     void changeProgramName (int index, const juce::String& newName) override;
@@ -46,12 +47,18 @@ public:
     juce::AudioProcessorValueTreeState& getAPVTS() noexcept { return apvts; }
     const juce::AudioProcessorValueTreeState& getAPVTS() const noexcept { return apvts; }
 
+    Solis::Presets::PresetManager& getPresetManager() noexcept { return presetManager; }
+    const Solis::Presets::PresetManager& getPresetManager() const noexcept { return presetManager; }
+
     const Solis::DSP::MeterBridge& getMeterBridge() const noexcept { return dspChain.getMeterBridge(); }
 
     void setOversamplingSettings (int rtFactorIdx, int offlineFactorIdx, int filterTypeIdx) noexcept;
     int getOsFactorRtIdx() const noexcept      { return osFactorRtIdx.load (std::memory_order_relaxed); }
     int getOsFactorOfflineIdx() const noexcept { return osFactorOfflineIdx.load (std::memory_order_relaxed); }
     int getOsFilterTypeIdx() const noexcept    { return osFilterTypeIdx.load (std::memory_order_relaxed); }
+
+    bool saveUserPreset (const juce::File& file) const;
+    bool loadUserPreset (const juce::File& file);
 
 private:
     void handleAsyncUpdate() override;
@@ -61,7 +68,8 @@ private:
     void processAudio (juce::AudioBuffer<SampleType>& buffer) noexcept;
 
     juce::AudioProcessorValueTreeState apvts;
-    Solis::DSP::SolisDSPChain dspChain;
+    Solis::Presets::PresetManager      presetManager;
+    Solis::DSP::SolisDSPChain          dspChain;
 
     std::atomic<float>* pBypass            = nullptr;
     std::atomic<float>* pDeltaListen       = nullptr;
