@@ -50,6 +50,7 @@ juce_add_plugin(KronosonSolis
 target_sources(KronosonSolis
     PRIVATE
         Source/Parameters/ParameterLayout.cpp
+        Source/Presets/PresetManager.cpp
         Source/DSP/Transformers/BV511Transformer.cpp
         Source/DSP/Transformers/BV512Transformer.cpp
         Source/DSP/Tubes/V76TubeStage.cpp
@@ -117,20 +118,45 @@ if(SOLIS_BUILD_TESTS)
     )
     target_include_directories(TubeAmplifierTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
 
+    add_executable(SolisDSPChainTests
+        Tests/SolisDSPChainTests.cpp
+        Source/DSP/Transformers/BV511Transformer.cpp
+        Source/DSP/Transformers/BV512Transformer.cpp
+        Source/DSP/Tubes/V76TubeStage.cpp
+        Source/DSP/Tubes/V76Amplifier.cpp
+        Source/DSP/Filters/V76InputFilters.cpp
+        Source/DSP/Filters/V76PassiveEQ.cpp
+        Source/DSP/Engine/SolisDSPChain.cpp
+    )
+    target_include_directories(SolisDSPChainTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_compile_definitions(SolisDSPChainTests
+        PRIVATE
+            JUCE_WEB_BROWSER=0
+            JUCE_USE_CURL=0
+    )
+    target_link_libraries(SolisDSPChainTests
+        PRIVATE
+            juce::juce_dsp
+            juce::juce_audio_basics
+    )
+
     if(MSVC)
         target_compile_options(PentodeCurveTests  PRIVATE /W4)
         target_compile_options(PassiveFilterTests PRIVATE /W4)
         target_compile_options(TransformerTests   PRIVATE /W4)
         target_compile_options(TubeAmplifierTests PRIVATE /W4)
+        target_compile_options(SolisDSPChainTests PRIVATE /W4)
     else()
         target_compile_options(PentodeCurveTests  PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(PassiveFilterTests PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(TransformerTests   PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(TubeAmplifierTests PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(SolisDSPChainTests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 
     add_test(NAME PentodeCurveTests  COMMAND PentodeCurveTests)
     add_test(NAME PassiveFilterTests COMMAND PassiveFilterTests)
     add_test(NAME TransformerTests   COMMAND TransformerTests)
     add_test(NAME TubeAmplifierTests COMMAND TubeAmplifierTests)
+    add_test(NAME SolisDSPChainTests COMMAND SolisDSPChainTests)
 endif()
