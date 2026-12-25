@@ -50,6 +50,8 @@ juce_add_plugin(KronosonSolis
 target_sources(KronosonSolis
     PRIVATE
         Source/Parameters/ParameterLayout.cpp
+        Source/DSP/Transformers/BV511Transformer.cpp
+        Source/DSP/Transformers/BV512Transformer.cpp
         Source/DSP/Filters/V76InputFilters.cpp
         Source/DSP/Filters/V76PassiveEQ.cpp
         Source/DSP/Engine/SolisDSPChain.cpp
@@ -95,14 +97,24 @@ if(SOLIS_BUILD_TESTS)
     )
     target_include_directories(PassiveFilterTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
 
+    add_executable(TransformerTests
+        Tests/TransformerTests.cpp
+        Source/DSP/Transformers/BV511Transformer.cpp
+        Source/DSP/Transformers/BV512Transformer.cpp
+    )
+    target_include_directories(TransformerTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+
     if(MSVC)
         target_compile_options(PentodeCurveTests  PRIVATE /W4)
         target_compile_options(PassiveFilterTests PRIVATE /W4)
+        target_compile_options(TransformerTests   PRIVATE /W4)
     else()
         target_compile_options(PentodeCurveTests  PRIVATE -Wall -Wextra -Wpedantic)
         target_compile_options(PassiveFilterTests PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(TransformerTests   PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 
     add_test(NAME PentodeCurveTests  COMMAND PentodeCurveTests)
     add_test(NAME PassiveFilterTests COMMAND PassiveFilterTests)
+    add_test(NAME TransformerTests   COMMAND TransformerTests)
 endif()
