@@ -31,6 +31,23 @@ else()
     set(SOLIS_FORMATS VST3 Standalone)
 endif()
 
+set(SOLIS_PLUGIN_SOURCES
+    Source/Parameters/ParameterLayout.cpp
+    Source/Presets/PresetManager.cpp
+    Source/DSP/Transformers/BV511Transformer.cpp
+    Source/DSP/Transformers/BV512Transformer.cpp
+    Source/DSP/Tubes/V76TubeStage.cpp
+    Source/DSP/Tubes/V76Amplifier.cpp
+    Source/DSP/Filters/V76InputFilters.cpp
+    Source/DSP/Filters/V76PassiveEQ.cpp
+    Source/DSP/Engine/SolisDSPChain.cpp
+    Source/UI/SolisLookAndFeel.cpp
+    Source/UI/VUMeterComponent.cpp
+    Source/UI/SettingsOverlay.cpp
+    Source/Plugin/PluginProcessor.cpp
+    Source/Plugin/PluginEditor.cpp
+)
+
 juce_add_plugin(KronosonSolis
     COMPANY_NAME "Kronoson"
     BUNDLE_ID "com.kronoson.solis"
@@ -49,20 +66,7 @@ juce_add_plugin(KronosonSolis
 
 target_sources(KronosonSolis
     PRIVATE
-        Source/Parameters/ParameterLayout.cpp
-        Source/Presets/PresetManager.cpp
-        Source/DSP/Transformers/BV511Transformer.cpp
-        Source/DSP/Transformers/BV512Transformer.cpp
-        Source/DSP/Tubes/V76TubeStage.cpp
-        Source/DSP/Tubes/V76Amplifier.cpp
-        Source/DSP/Filters/V76InputFilters.cpp
-        Source/DSP/Filters/V76PassiveEQ.cpp
-        Source/DSP/Engine/SolisDSPChain.cpp
-        Source/UI/SolisLookAndFeel.cpp
-        Source/UI/VUMeterComponent.cpp
-        Source/UI/SettingsOverlay.cpp
-        Source/Plugin/PluginProcessor.cpp
-        Source/Plugin/PluginEditor.cpp
+        ${SOLIS_PLUGIN_SOURCES}
 )
 
 target_include_directories(KronosonSolis
@@ -140,23 +144,43 @@ if(SOLIS_BUILD_TESTS)
             juce::juce_audio_basics
     )
 
+    add_executable(PluginProcessorTests
+        Tests/PluginProcessorTests.cpp
+        ${SOLIS_PLUGIN_SOURCES}
+    )
+    target_include_directories(PluginProcessorTests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source")
+    target_compile_definitions(PluginProcessorTests
+        PRIVATE
+            JucePlugin_Name="Solis"
+            JUCE_WEB_BROWSER=0
+            JUCE_USE_CURL=0
+    )
+    target_link_libraries(PluginProcessorTests
+        PRIVATE
+            juce::juce_audio_utils
+            juce::juce_dsp
+    )
+
     if(MSVC)
-        target_compile_options(PentodeCurveTests  PRIVATE /W4)
-        target_compile_options(PassiveFilterTests PRIVATE /W4)
-        target_compile_options(TransformerTests   PRIVATE /W4)
-        target_compile_options(TubeAmplifierTests PRIVATE /W4)
-        target_compile_options(SolisDSPChainTests PRIVATE /W4)
+        target_compile_options(PentodeCurveTests    PRIVATE /W4)
+        target_compile_options(PassiveFilterTests   PRIVATE /W4)
+        target_compile_options(TransformerTests     PRIVATE /W4)
+        target_compile_options(TubeAmplifierTests   PRIVATE /W4)
+        target_compile_options(SolisDSPChainTests   PRIVATE /W4)
+        target_compile_options(PluginProcessorTests PRIVATE /W4)
     else()
-        target_compile_options(PentodeCurveTests  PRIVATE -Wall -Wextra -Wpedantic)
-        target_compile_options(PassiveFilterTests PRIVATE -Wall -Wextra -Wpedantic)
-        target_compile_options(TransformerTests   PRIVATE -Wall -Wextra -Wpedantic)
-        target_compile_options(TubeAmplifierTests PRIVATE -Wall -Wextra -Wpedantic)
-        target_compile_options(SolisDSPChainTests PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(PentodeCurveTests    PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(PassiveFilterTests   PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(TransformerTests     PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(TubeAmplifierTests   PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(SolisDSPChainTests   PRIVATE -Wall -Wextra -Wpedantic)
+        target_compile_options(PluginProcessorTests PRIVATE -Wall -Wextra -Wpedantic)
     endif()
 
-    add_test(NAME PentodeCurveTests  COMMAND PentodeCurveTests)
-    add_test(NAME PassiveFilterTests COMMAND PassiveFilterTests)
-    add_test(NAME TransformerTests   COMMAND TransformerTests)
-    add_test(NAME TubeAmplifierTests COMMAND TubeAmplifierTests)
-    add_test(NAME SolisDSPChainTests COMMAND SolisDSPChainTests)
+    add_test(NAME PentodeCurveTests    COMMAND PentodeCurveTests)
+    add_test(NAME PassiveFilterTests   COMMAND PassiveFilterTests)
+    add_test(NAME TransformerTests     COMMAND TransformerTests)
+    add_test(NAME TubeAmplifierTests   COMMAND TubeAmplifierTests)
+    add_test(NAME SolisDSPChainTests   COMMAND SolisDSPChainTests)
+    add_test(NAME PluginProcessorTests COMMAND PluginProcessorTests)
 endif()
