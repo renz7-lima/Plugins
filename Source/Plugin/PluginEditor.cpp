@@ -1,218 +1,407 @@
-#include "Plugin/PluginProcessor.h"
+#include "Plugin/PluginEditor.h"
 
 #include "Parameters/ModelSpecs.h"
 #include "Parameters/ParameterIDs.h"
-#include "Parameters/ParameterLayout.h"
-#include "Plugin/PluginEditor.h"
 
-#include <algorithm>
-#include <memory>
+#include <cmath>
 
-SolisAudioProcessor::SolisAudioProcessor()
-    : AudioProcessor (BusesProperties()
-                          .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
-                          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
-      apvts (*this, nullptr, "PARAMETERS", Solis::createParameterLayout())
+namespace
 {
-    pBypass            = apvts.getRawParameterValue (Solis::ParamIDs::bypass);
-    pDeltaListen       = apvts.getRawParameterValue (Solis::ParamIDs::deltaListen);
-    pV76Model          = apvts.getRawParameterValue (Solis::ParamIDs::v76Model);
-    pInputMode         = apvts.getRawParameterValue (Solis::ParamIDs::inputMode);
-    pInputPad          = apvts.getRawParameterValue (Solis::ParamIDs::inputPad);
-    pInputTrimDb       = apvts.getRawParameterValue (Solis::ParamIDs::inputTrimDb);
-    pPolarity          = apvts.getRawParameterValue (Solis::ParamIDs::polarityInvert);
-    pVuRefDbfs         = apvts.getRawParameterValue (Solis::ParamIDs::vuRefDbfs);
-    pInputFixedFilters = apvts.getRawParameterValue (Solis::ParamIDs::inputFixedFilters);
-    pHighCut           = apvts.getRawParameterValue (Solis::ParamIDs::highCut);
-    pLowCut            = apvts.getRawParameterValue (Solis::ParamIDs::lowCut);
-    pInductorCore      = apvts.getRawParameterValue (Solis::ParamIDs::inductorCore);
-    pFilterLocation    = apvts.getRawParameterValue (Solis::ParamIDs::filterLocation);
-    pChannelMode       = apvts.getRawParameterValue (Solis::ParamIDs::channelMode);
-    pMixPercent        = apvts.getRawParameterValue (Solis::ParamIDs::mixPercent);
-    pDcBlockerHz       = apvts.getRawParameterValue (Solis::ParamIDs::dcBlockerHz);
-    pOutputLevelDb     = apvts.getRawParameterValue (Solis::ParamIDs::outputLevelDb);
-    pAutoGainMode      = apvts.getRawParameterValue (Solis::ParamIDs::autoGainMode);
-    pSafetyLimiter     = apvts.getRawParameterValue (Solis::ParamIDs::safetyLimiter);
+    constexpr float kBaseWidth  = 960.0f;
+    constexpr float kBaseHeight = 540.0f;
 }
 
-SolisAudioProcessor::~SolisAudioProcessor()
+SolisAudioProcessorEditor::SolisAudioProcessorEditor (SolisAudioProcessor& processorRef)
+    : AudioProcessorEditor (&processorRef),
+      processor (processorRef),
+      settingsOverlay (processorRef)
 {
-    cancelPendingUpdate();
-}
+    setLookAndFeel (&lookAndFeel);
 
-void SolisAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
-{
-    const int numChannels = std::max (1, getTotalNumOutputChannels());
-    dspChain.prepare (sampleRate, samplesPerBlock, numChannels, true);
+    auto& apvts = processor.getAPVTS();
 
-    const int latency = dspChain.getLatencyInSamples();
-    lastReportedLatency.store (latency, std::memory_order_relaxed);
-    setLatencySamples (latency);
-}
+    // Header controls
+    populateChoiceBox (modelBox, Solis::ParamIDs::v76Model);
+    addAndMakeVisible (modelBox);
 
-void SolisAudioProcessor::releaseResources()
-{
-    dspChain.reset();
-}
+    bypassBtn.setClickingTogglesState (true);
+    bypassBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (Solis::UI::Palette::bypassRed));
+    addAndMakeVisible (bypassBtn);
 
-bool SolisAudioProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
-{
-    const auto& mainIn  = layouts.getMainInputChannelSet();
-    const auto& mainOut = layouts.getMainOutputChannelSet();
+    deltaBtn.setClickingTogglesState (true);
+    deltaBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (Solis::UI::Palette::brassAccent));
+    addAndMakeVisible (deltaBtn);
 
-    if (mainIn != mainOut)
-        return false;
+    osBadgeLabel.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::bold)));
+    osBadgeLabel.setColour (juce::Label::backgroundColourId, juce::Colour (Solis::UI::Palette::bezelDark));
+    osBadgeLabel.setColour (juce::Label::outlineColourId,    juce::Colour (Solis::UI::Palette::bayBorder));
+    osBadgeLabel.setColour (juce::Label::textColourId,       juce::Colour (Solis::UI::Palette::amberGlow));
+    osBadgeLabel.setJustificationType (juce::Justification::centred);
+    addAndMakeVisible (osBadgeLabel);
 
-    return mainOut == juce::AudioChannelSet::mono()
-        || mainOut == juce::AudioChannelSet::stereo();
-}
-
-void SolisAudioProcessor::setOversamplingSettings (int rtFactorIdx,
-                                                   int offlineFactorIdx,
-                                                   int filterTypeIdx) noexcept
-{
-    osFactorRtIdx.store      (std::clamp (rtFactorIdx,      0, 4), std::memory_order_relaxed);
-    osFactorOfflineIdx.store (std::clamp (offlineFactorIdx, 0, 4), std::memory_order_relaxed);
-    osFilterTypeIdx.store    (std::clamp (filterTypeIdx,    0, 1), std::memory_order_relaxed);
-}
-
-void SolisAudioProcessor::handleAsyncUpdate()
-{
-    setLatencySamples (lastReportedLatency.load (std::memory_order_relaxed));
-}
-
-Solis::DSP::ProcessParams SolisAudioProcessor::gatherParams() const noexcept
-{
-    Solis::DSP::ProcessParams p;
-    p.bypass            = (pBypass->load (std::memory_order_relaxed) > 0.5f);
-    p.deltaListen       = (pDeltaListen->load (std::memory_order_relaxed) > 0.5f);
-    p.v76Model          = static_cast<Solis::V76Model> (static_cast<int> (pV76Model->load (std::memory_order_relaxed)));
-    p.inputMode         = static_cast<Solis::InputMode> (static_cast<int> (pInputMode->load (std::memory_order_relaxed)));
-    p.inputPad          = static_cast<Solis::InputPad> (static_cast<int> (pInputPad->load (std::memory_order_relaxed)));
-    p.inputTrimDb       = static_cast<double> (pInputTrimDb->load (std::memory_order_relaxed));
-    p.polarityInv       = (pPolarity->load (std::memory_order_relaxed) > 0.5f);
-    p.vuRefDbfs         = static_cast<double> (pVuRefDbfs->load (std::memory_order_relaxed));
-    p.inputFixedFilters = (pInputFixedFilters->load (std::memory_order_relaxed) > 0.5f);
-    p.highCut           = static_cast<Solis::HighCutOption> (static_cast<int> (pHighCut->load (std::memory_order_relaxed)));
-    p.lowCut            = static_cast<Solis::LowCutOption> (static_cast<int> (pLowCut->load (std::memory_order_relaxed)));
-    p.inductorCore      = static_cast<Solis::InductorCore> (static_cast<int> (pInductorCore->load (std::memory_order_relaxed)));
-    p.filterLocation    = static_cast<Solis::FilterLocation> (static_cast<int> (pFilterLocation->load (std::memory_order_relaxed)));
-    p.channelMode       = static_cast<Solis::ChannelMode> (static_cast<int> (pChannelMode->load (std::memory_order_relaxed)));
-    p.mixPercent        = static_cast<double> (pMixPercent->load (std::memory_order_relaxed));
-    p.dcBlockerMode     = static_cast<Solis::DCBlockerMode> (static_cast<int> (pDcBlockerHz->load (std::memory_order_relaxed)));
-    p.outputLevelDb     = static_cast<double> (pOutputLevelDb->load (std::memory_order_relaxed));
-    p.autoGainMode      = static_cast<Solis::AutoGainMode> (static_cast<int> (pAutoGainMode->load (std::memory_order_relaxed)));
-    p.safetyLimiter     = (pSafetyLimiter->load (std::memory_order_relaxed) > 0.5f);
-
-    p.osFactorRtIdx      = osFactorRtIdx.load (std::memory_order_relaxed);
-    p.osFactorOfflineIdx = osFactorOfflineIdx.load (std::memory_order_relaxed);
-    p.osFilterTypeIdx    = osFilterTypeIdx.load (std::memory_order_relaxed);
-    p.osMaxQuality       = dspChain.getPreparedMaxQuality();
-    return p;
-}
-
-template <typename SampleType>
-void SolisAudioProcessor::processAudio (juce::AudioBuffer<SampleType>& buffer) noexcept
-{
-    juce::ScopedNoDenormals noDenormals;
-
-    const auto totalNumInputChannels  = getTotalNumInputChannels();
-    const auto totalNumOutputChannels = getTotalNumOutputChannels();
-
-    for (auto ch = totalNumInputChannels; ch < totalNumOutputChannels; ++ch)
-        buffer.clear (ch, 0, buffer.getNumSamples());
-
-    const auto params = gatherParams();
-    dspChain.process (buffer, params, isNonRealtime());
-
-    const int newLatency = dspChain.getLatencyInSamples();
-    if (newLatency != lastReportedLatency.load (std::memory_order_relaxed))
+    settingsBtn.setClickingTogglesState (true);
+    settingsBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (Solis::UI::Palette::brassAccent));
+    settingsBtn.onClick = [this]
     {
-        lastReportedLatency.store (newLatency, std::memory_order_relaxed);
-        triggerAsyncUpdate();
+        const bool show = settingsBtn.getToggleState();
+        if (show)
+            settingsOverlay.syncFromProcessor();
+        settingsOverlay.setVisible (show);
+        if (show)
+            settingsOverlay.toFront (true);
+    };
+    addAndMakeVisible (settingsBtn);
+
+    // VU meters
+    addAndMakeVisible (vuInMeter);
+    addAndMakeVisible (vuOutMeter);
+
+    // Bay 1: Input
+    setupCaption (inTrimLabel, "INPUT TRIM", juce::Justification::centred);
+    inTrimSlider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    inTrimSlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 72, 18);
+    inTrimSlider.setTextValueSuffix (" dB");
+    addAndMakeVisible (inTrimSlider);
+
+    setupCaption (inModeLabel, "INPUT MODE", juce::Justification::centredLeft);
+    populateChoiceBox (inModeBox, Solis::ParamIDs::inputMode);
+    addAndMakeVisible (inModeBox);
+
+    setupCaption (inPadLabel, "INPUT PAD", juce::Justification::centredLeft);
+    populateChoiceBox (inPadBox, Solis::ParamIDs::inputPad);
+    addAndMakeVisible (inPadBox);
+
+    addAndMakeVisible (polarityBtn);
+    addAndMakeVisible (inputFixedFiltersBtn);
+
+    // Bay 2: Passive EQ & Core
+    setupCaption (lowCutLabel, "LOW CUT", juce::Justification::centredLeft);
+    populateChoiceBox (lowCutBox, Solis::ParamIDs::lowCut);
+    addAndMakeVisible (lowCutBox);
+
+    lowCutInfoLabel.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::plain)));
+    lowCutInfoLabel.setColour (juce::Label::textColourId, juce::Colour (Solis::UI::Palette::amberGlow));
+    lowCutInfoLabel.setJustificationType (juce::Justification::centredLeft);
+    addAndMakeVisible (lowCutInfoLabel);
+
+    setupCaption (highCutLabel, "HIGH CUT", juce::Justification::centredLeft);
+    populateChoiceBox (highCutBox, Solis::ParamIDs::highCut);
+    addAndMakeVisible (highCutBox);
+
+    setupCaption (inductorCoreLabel, "INDUCTOR CORE", juce::Justification::centredLeft);
+    populateChoiceBox (inductorCoreBox, Solis::ParamIDs::inductorCore);
+    addAndMakeVisible (inductorCoreBox);
+
+    setupCaption (filterLocLabel, "FILTER LOCATION", juce::Justification::centredLeft);
+    populateChoiceBox (filterLocBox, Solis::ParamIDs::filterLocation);
+    addAndMakeVisible (filterLocBox);
+
+    setupCaption (dcBlockerLabel, "DC BLOCKER", juce::Justification::centredLeft);
+    populateChoiceBox (dcBlockerBox, Solis::ParamIDs::dcBlockerHz);
+    addAndMakeVisible (dcBlockerBox);
+
+    setupCaption (vuRefLabel, "VU REF (dBFS)", juce::Justification::centredLeft);
+    vuRefSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    vuRefSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 52, 18);
+    addAndMakeVisible (vuRefSlider);
+
+    // Bay 3: Output & Mix
+    setupCaption (outLevelLabel, "OUTPUT LEVEL", juce::Justification::centred);
+    outLevelSlider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    outLevelSlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 72, 18);
+    outLevelSlider.setTextValueSuffix (" dB");
+    addAndMakeVisible (outLevelSlider);
+
+    setupCaption (mixLabel, "DRY / WET MIX", juce::Justification::centred);
+    mixSlider.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+    mixSlider.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 58, 16);
+    mixSlider.setTextValueSuffix (" %");
+    addAndMakeVisible (mixSlider);
+
+    addAndMakeVisible (safetyLimiterBtn);
+
+    // Bay 4: Stereo / AutoGain / Engine Status
+    setupCaption (channelModeLabel, "STEREO MODE", juce::Justification::centredLeft);
+    populateChoiceBox (channelModeBox, Solis::ParamIDs::channelMode);
+    addAndMakeVisible (channelModeBox);
+
+    setupCaption (autoGainLabel, "AUTO GAIN", juce::Justification::centredLeft);
+    populateChoiceBox (autoGainBox, Solis::ParamIDs::autoGainMode);
+    addAndMakeVisible (autoGainBox);
+
+    osSummaryLabel.setFont (juce::Font (juce::FontOptions (10.5f, juce::Font::plain)));
+    osSummaryLabel.setColour (juce::Label::backgroundColourId, juce::Colour (Solis::UI::Palette::bezelDark));
+    osSummaryLabel.setColour (juce::Label::outlineColourId,    juce::Colour (Solis::UI::Palette::bayBorder));
+    osSummaryLabel.setColour (juce::Label::textColourId,       juce::Colour (Solis::UI::Palette::silkCream));
+    osSummaryLabel.setJustificationType (juce::Justification::centred);
+    addAndMakeVisible (osSummaryLabel);
+
+    // Oversampling settings popover
+    settingsOverlay.onCloseRequested = [this]
+    {
+        settingsBtn.setToggleState (false, juce::dontSendNotification);
+        settingsOverlay.setVisible (false);
+    };
+    addChildComponent (settingsOverlay);
+
+    // Attach parameters
+    bypassAtt            = std::make_unique<ButtonAttachment>   (apvts, Solis::ParamIDs::bypass,            bypassBtn);
+    deltaAtt             = std::make_unique<ButtonAttachment>   (apvts, Solis::ParamIDs::deltaListen,       deltaBtn);
+    modelAtt             = std::make_unique<ComboBoxAttachment> (apvts, Solis::ParamIDs::v76Model,          modelBox);
+
+    inTrimAtt            = std::make_unique<SliderAttachment>   (apvts, Solis::ParamIDs::inputTrimDb,       inTrimSlider);
+    inModeAtt            = std::make_unique<ComboBoxAttachment> (apvts, Solis::ParamIDs::inputMode,         inModeBox);
+    inPadAtt             = std::make_unique<ComboBoxAttachment> (apvts, Solis::ParamIDs::inputPad,          inPadBox);
+    polarityAtt          = std::make_unique<ButtonAttachment>   (apvts, Solis::ParamIDs::polarityInvert,    polarityBtn);
+    inputFixedFiltersAtt = std::make_unique<ButtonAttachment>   (apvts, Solis::ParamIDs::inputFixedFilters, inputFixedFiltersBtn);
+
+    lowCutAtt            = std::make_unique<ComboBoxAttachment> (apvts, Solis::ParamIDs::lowCut,            lowCutBox);
+    highCutAtt           = std::make_unique<ComboBoxAttachment> (apvts, Solis::ParamIDs::highCut,           highCutBox);
+    inductorCoreAtt      = std::make_unique<ComboBoxAttachment> (apvts, Solis::ParamIDs::inductorCore,      inductorCoreBox);
+    filterLocAtt         = std::make_unique<ComboBoxAttachment> (apvts, Solis::ParamIDs::filterLocation,    filterLocBox);
+    dcBlockerAtt         = std::make_unique<ComboBoxAttachment> (apvts, Solis::ParamIDs::dcBlockerHz,       dcBlockerBox);
+    vuRefAtt             = std::make_unique<SliderAttachment>   (apvts, Solis::ParamIDs::vuRefDbfs,         vuRefSlider);
+
+    outLevelAtt          = std::make_unique<SliderAttachment>   (apvts, Solis::ParamIDs::outputLevelDb,     outLevelSlider);
+    mixAtt               = std::make_unique<SliderAttachment>   (apvts, Solis::ParamIDs::mixPercent,        mixSlider);
+    safetyLimiterAtt     = std::make_unique<ButtonAttachment>   (apvts, Solis::ParamIDs::safetyLimiter,     safetyLimiterBtn);
+
+    channelModeAtt       = std::make_unique<ComboBoxAttachment> (apvts, Solis::ParamIDs::channelMode,       channelModeBox);
+    autoGainAtt          = std::make_unique<ComboBoxAttachment> (apvts, Solis::ParamIDs::autoGainMode,      autoGainBox);
+
+    setResizable (true, true);
+    if (auto* constrainer = getConstrainer())
+        constrainer->setFixedAspectRatio (static_cast<double> (kBaseWidth) / static_cast<double> (kBaseHeight));
+    setResizeLimits (768, 432, 1440, 810);
+    setSize (static_cast<int> (kBaseWidth), static_cast<int> (kBaseHeight));
+
+    updateModelDependentUI();
+    updateOsSummary();
+    startTimerHz (30);
+}
+
+SolisAudioProcessorEditor::~SolisAudioProcessorEditor()
+{
+    stopTimer();
+    setLookAndFeel (nullptr);
+}
+
+void SolisAudioProcessorEditor::populateChoiceBox (juce::ComboBox& box, const juce::String& paramID) const
+{
+    box.clear (juce::dontSendNotification);
+    if (const auto* param = processor.getAPVTS().getParameter (paramID))
+    {
+        const auto choices = param->getAllValueStrings();
+        for (int i = 0; i < choices.size(); ++i)
+            box.addItem (choices[i], i + 1);
     }
 }
 
-void SolisAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
-                                        juce::MidiBuffer& midiMessages)
+void SolisAudioProcessorEditor::setupCaption (juce::Label& label,
+                                              const juce::String& text,
+                                              juce::Justification just)
 {
-    juce::ignoreUnused (midiMessages);
-    processAudio (buffer);
+    label.setText (text, juce::dontSendNotification);
+    label.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::bold)));
+    label.setColour (juce::Label::textColourId, juce::Colour (Solis::UI::Palette::silkMuted));
+    label.setJustificationType (just);
+    addAndMakeVisible (label);
 }
 
-void SolisAudioProcessor::processBlock (juce::AudioBuffer<double>& buffer,
-                                        juce::MidiBuffer& midiMessages)
+juce::Rectangle<int> SolisAudioProcessorEditor::scaledRect (int x, int y, int w, int h) const noexcept
 {
-    juce::ignoreUnused (midiMessages);
-    processAudio (buffer);
+    const float sx = static_cast<float> (getWidth())  / kBaseWidth;
+    const float sy = static_cast<float> (getHeight()) / kBaseHeight;
+    return {
+        static_cast<int> (std::lround (static_cast<float> (x) * sx)),
+        static_cast<int> (std::lround (static_cast<float> (y) * sy)),
+        static_cast<int> (std::lround (static_cast<float> (w) * sx)),
+        static_cast<int> (std::lround (static_cast<float> (h) * sy))
+    };
 }
 
-juce::AudioProcessorEditor* SolisAudioProcessor::createEditor()
+void SolisAudioProcessorEditor::timerCallback()
 {
-    return new SolisAudioProcessorEditor (*this);
+    const auto& meters = processor.getMeterBridge();
+    vuInMeter.setLevels (meters.vuInLeftDb.load (std::memory_order_relaxed),
+                         meters.vuInRightDb.load (std::memory_order_relaxed),
+                         meters.peakInDb.load (std::memory_order_relaxed));
+
+    vuOutMeter.setLevels (meters.vuOutLeftDb.load (std::memory_order_relaxed),
+                          meters.vuOutRightDb.load (std::memory_order_relaxed),
+                          meters.peakOutDb.load (std::memory_order_relaxed));
+
+    updateModelDependentUI();
+    updateOsSummary();
+
+    if (settingsOverlay.isVisible())
+        settingsOverlay.refreshStatus();
 }
 
-void SolisAudioProcessor::setCurrentProgram (int index)
+void SolisAudioProcessorEditor::updateModelDependentUI()
 {
-    juce::ignoreUnused (index);
-}
-
-const juce::String SolisAudioProcessor::getProgramName (int index)
-{
-    juce::ignoreUnused (index);
-    return "Default";
-}
-
-void SolisAudioProcessor::changeProgramName (int index, const juce::String& newName)
-{
-    juce::ignoreUnused (index, newName);
-}
-
-void SolisAudioProcessor::getStateInformation (juce::MemoryBlock& destData)
-{
-    auto state = apvts.copyState();
-    auto existingSettings = state.getChildWithName ("SETTINGS");
-    if (existingSettings.isValid())
-        state.removeChild (existingSettings, nullptr);
-
-    juce::ValueTree settings ("SETTINGS");
-    settings.setProperty (Solis::SettingIDs::osFactorRt,      osFactorRtIdx.load (std::memory_order_relaxed),      nullptr);
-    settings.setProperty (Solis::SettingIDs::osFactorOffline, osFactorOfflineIdx.load (std::memory_order_relaxed), nullptr);
-    settings.setProperty (Solis::SettingIDs::osFilterType,    osFilterTypeIdx.load (std::memory_order_relaxed),    nullptr);
-    state.addChild (settings, -1, nullptr);
-
-    if (std::unique_ptr<juce::XmlElement> xml { state.createXml() })
-        copyXmlToBinary (*xml, destData);
-}
-
-void SolisAudioProcessor::setStateInformation (const void* data, int sizeInBytes)
-{
-    if (data == nullptr || sizeInBytes <= 0)
+    const auto* rawModel = processor.getAPVTS().getRawParameterValue (Solis::ParamIDs::v76Model);
+    if (rawModel == nullptr)
         return;
 
-    std::unique_ptr<juce::XmlElement> xmlState (getXmlFromBinary (data, sizeInBytes));
-    if (xmlState == nullptr || !xmlState->hasTagName (apvts.state.getType()))
+    const int modelIdx = static_cast<int> (rawModel->load (std::memory_order_relaxed));
+    if (modelIdx == lastModelIdx)
         return;
 
-    auto tree = juce::ValueTree::fromXml (*xmlState);
-    if (auto settings = tree.getChildWithName ("SETTINGS"); settings.isValid())
+    lastModelIdx = modelIdx;
+    const auto model = static_cast<Solis::V76Model> (modelIdx);
+    const bool eqAvailable = (model != Solis::V76Model::V76_M);
+
+    lowCutBox.setEnabled (eqAvailable);
+    highCutBox.setEnabled (eqAvailable);
+    inductorCoreBox.setEnabled (eqAvailable);
+    filterLocBox.setEnabled (eqAvailable);
+    inputFixedFiltersBtn.setEnabled (eqAvailable);
+
+    switch (model)
     {
-        setOversamplingSettings (
-            static_cast<int> (settings.getProperty (Solis::SettingIDs::osFactorRt,      2)),
-            static_cast<int> (settings.getProperty (Solis::SettingIDs::osFactorOffline, 3)),
-            static_cast<int> (settings.getProperty (Solis::SettingIDs::osFilterType,    0)));
-        tree.removeChild (settings, nullptr);
+        case Solis::V76Model::V76_80:  lowCutInfoLabel.setText ("80 / 300 Hz",        juce::dontSendNotification); break;
+        case Solis::V76Model::V76_120: lowCutInfoLabel.setText ("120 / 300 Hz",       juce::dontSendNotification); break;
+        case Solis::V76Model::V76_S:   lowCutInfoLabel.setText ("30 / 60 / 120 Hz",   juce::dontSendNotification); break;
+        case Solis::V76Model::V76_M:   lowCutInfoLabel.setText ("BYPASSED (V76/M)",   juce::dontSendNotification); break;
     }
-
-    apvts.replaceState (tree);
 }
 
-juce::AudioProcessorParameter* SolisAudioProcessor::getBypassParameter() const
+void SolisAudioProcessorEditor::updateOsSummary()
 {
-    return apvts.getParameter (Solis::ParamIDs::bypass);
+    const auto& meters = processor.getMeterBridge();
+    const int factor  = meters.activeOsFactor.load (std::memory_order_relaxed);
+    const int latency = meters.latencySamples.load (std::memory_order_relaxed);
+    const juce::String filterStr = (processor.getOsFilterTypeIdx() == 0) ? "FIR LINEAR" : "IIR MIN";
+
+    osBadgeLabel.setText ("OS " + juce::String (factor) + "x | " + juce::String (latency) + " smp",
+                          juce::dontSendNotification);
+
+    osSummaryLabel.setText ("ENGINE STATUS\n\nOS: " + juce::String (factor) + "x (" + filterStr + ")\nLATENCY: "
+                                + juce::String (latency) + " smp\nEF804S x3 + E83F",
+                            juce::dontSendNotification);
 }
 
-juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+void SolisAudioProcessorEditor::paint (juce::Graphics& g)
 {
-    return new SolisAudioProcessor();
+    const auto bounds = getLocalBounds().toFloat();
+
+    // Brushed rack chassis background
+    juce::ColourGradient bgGrad (juce::Colour (Solis::UI::Palette::chassisTop),    0.0f, 0.0f,
+                                 juce::Colour (Solis::UI::Palette::chassisBottom), 0.0f, bounds.getBottom(), false);
+    g.setGradientFill (bgGrad);
+    g.fillAll();
+
+    // Header strip
+    const auto headerRect = scaledRect (0, 0, 960, 56).toFloat();
+    g.setColour (juce::Colour (Solis::UI::Palette::headerBg));
+    g.fillRect (headerRect);
+    g.setColour (juce::Colour (Solis::UI::Palette::brassAccent).withAlpha (0.65f));
+    g.drawHorizontalLine (static_cast<int> (headerRect.getBottom()) - 1, 0.0f, bounds.getRight());
+
+    // Brand silkscreen
+    const auto brandArea = scaledRect (24, 10, 224, 36);
+    g.setColour (juce::Colour (Solis::UI::Palette::silkCream));
+    g.setFont (juce::Font (juce::FontOptions (20.0f, juce::Font::bold)));
+    g.drawText ("SOLIS", brandArea.withWidth (brandArea.getWidth() / 2), juce::Justification::centredLeft, false);
+
+    g.setColour (juce::Colour (Solis::UI::Palette::brassAccent));
+    g.setFont (juce::Font (juce::FontOptions (9.5f, juce::Font::bold)));
+    g.drawText ("KRONOSON V76",
+                brandArea.withTrimmedLeft (brandArea.getWidth() / 2 - 26),
+                juce::Justification::centredLeft, false);
+
+    // Rack bay panels
+    auto drawBay = [&] (int x, int y, int w, int h, const juce::String& title)
+    {
+        const auto r = scaledRect (x, y, w, h).toFloat();
+        g.setColour (juce::Colour (Solis::UI::Palette::bayBg));
+        g.fillRoundedRectangle (r, 6.0f);
+        g.setColour (juce::Colour (Solis::UI::Palette::bayBorder));
+        g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, 1.0f);
+
+        const auto hdr = r.withHeight (22.0f * (static_cast<float> (getHeight()) / kBaseHeight));
+        g.setColour (juce::Colour (Solis::UI::Palette::brassAccent));
+        g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
+        g.drawText (title, hdr.reduced (12.0f, 0.0f).toNearestInt(), juce::Justification::centredLeft, false);
+        g.setColour (juce::Colour (Solis::UI::Palette::bayBorder).withAlpha (0.7f));
+        g.drawHorizontalLine (static_cast<int> (hdr.getBottom()), r.getX() + 10.0f, r.getRight() - 10.0f);
+    };
+
+    drawBay (24,  236, 218, 284, "INPUT STAGE  |  BV 511");
+    drawBay (254, 236, 254, 284, "PASSIVE EQ  |  BV 516 / 517a");
+    drawBay (520, 236, 218, 284, "OUTPUT STAGE  |  BV 512");
+    drawBay (750, 236, 186, 284, "MASTER  |  STEREO");
+
+    // Center meter bridge plate
+    const auto bridge = scaledRect (448, 68, 64, 152).toFloat();
+    g.setColour (juce::Colour (Solis::UI::Palette::bezelDark));
+    g.fillRoundedRectangle (bridge, 6.0f);
+    g.setColour (juce::Colour (Solis::UI::Palette::bayBorder));
+    g.drawRoundedRectangle (bridge.reduced (0.5f), 6.0f, 1.0f);
+
+    g.setColour (juce::Colour (Solis::UI::Palette::brassAccent).withAlpha (0.9f));
+    g.setFont (juce::Font (juce::FontOptions (10.0f, juce::Font::bold)));
+    g.drawText ("V76", bridge.withHeight (bridge.getHeight() * 0.45f).toNearestInt(), juce::Justification::centred, false);
+    g.setColour (juce::Colour (Solis::UI::Palette::silkMuted));
+    g.setFont (juce::Font (juce::FontOptions (8.5f, juce::Font::plain)));
+    g.drawText ("CLASS A\nTUBE",
+                bridge.withTrimmedTop (bridge.getHeight() * 0.38f).toNearestInt(),
+                juce::Justification::centred, false);
+}
+
+void SolisAudioProcessorEditor::resized()
+{
+    // Header
+    modelBox.setBounds     (scaledRect (258, 13, 128, 30));
+    bypassBtn.setBounds    (scaledRect (616, 14, 72,  28));
+    deltaBtn.setBounds     (scaledRect (696, 14, 66,  28));
+    osBadgeLabel.setBounds (scaledRect (770, 14, 108, 28));
+    settingsBtn.setBounds  (scaledRect (886, 14, 50,  28));
+
+    // VU meters
+    vuInMeter.setBounds  (scaledRect (24,  68, 412, 152));
+    vuOutMeter.setBounds (scaledRect (524, 68, 412, 152));
+
+    // Bay 1: Input
+    inTrimLabel.setBounds          (scaledRect (40,  260, 186, 14));
+    inTrimSlider.setBounds         (scaledRect (78,  274, 110, 106));
+    inModeLabel.setBounds          (scaledRect (40,  380, 186, 13));
+    inModeBox.setBounds            (scaledRect (40,  394, 186, 26));
+    inPadLabel.setBounds           (scaledRect (40,  420, 186, 13));
+    inPadBox.setBounds             (scaledRect (40,  434, 186, 26));
+    polarityBtn.setBounds          (scaledRect (40,  474, 88,  28));
+    inputFixedFiltersBtn.setBounds (scaledRect (138, 474, 88,  28));
+
+    // Bay 2: Passive EQ & Core
+    lowCutLabel.setBounds       (scaledRect (270, 260, 106, 13));
+    lowCutBox.setBounds         (scaledRect (270, 274, 106, 26));
+    lowCutInfoLabel.setBounds   (scaledRect (270, 303, 106, 16));
+    highCutLabel.setBounds      (scaledRect (386, 260, 106, 13));
+    highCutBox.setBounds        (scaledRect (386, 274, 106, 26));
+    inductorCoreLabel.setBounds (scaledRect (270, 330, 222, 13));
+    inductorCoreBox.setBounds   (scaledRect (270, 344, 222, 26));
+    filterLocLabel.setBounds    (scaledRect (270, 382, 222, 13));
+    filterLocBox.setBounds      (scaledRect (270, 396, 222, 26));
+    dcBlockerLabel.setBounds    (scaledRect (270, 434, 222, 13));
+    dcBlockerBox.setBounds      (scaledRect (270, 448, 222, 26));
+    vuRefLabel.setBounds        (scaledRect (270, 476, 222, 13));
+    vuRefSlider.setBounds       (scaledRect (270, 490, 222, 22));
+
+    // Bay 3: Output & Mix
+    outLevelLabel.setBounds    (scaledRect (536, 260, 186, 14));
+    outLevelSlider.setBounds   (scaledRect (574, 274, 110, 106));
+    mixLabel.setBounds         (scaledRect (536, 382, 186, 13));
+    mixSlider.setBounds        (scaledRect (589, 396, 80,  82));
+    safetyLimiterBtn.setBounds (scaledRect (536, 484, 186, 24));
+
+    // Bay 4: Master / Stereo
+    channelModeLabel.setBounds (scaledRect (766, 268, 154, 13));
+    channelModeBox.setBounds   (scaledRect (766, 282, 154, 28));
+    autoGainLabel.setBounds    (scaledRect (766, 332, 154, 13));
+    autoGainBox.setBounds      (scaledRect (766, 346, 154, 28));
+    osSummaryLabel.setBounds   (scaledRect (766, 404, 154, 92));
+
+    // Oversampling popover
+    settingsOverlay.setBounds  (scaledRect (590, 52, 346, 190));
 }
