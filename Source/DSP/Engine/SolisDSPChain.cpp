@@ -73,6 +73,8 @@ namespace Solis::DSP
         for (int ch = 0; ch < kMaxChannels; ++ch)
         {
             const auto idx = static_cast<std::size_t> (ch);
+            bv511[idx].prepare (hostSampleRate);
+            bv512[idx].prepare (hostSampleRate);
             inputFilters[idx].prepare (hostSampleRate);
             passiveEq[idx].prepare (hostSampleRate);
             dcBlockers[idx].prepare (hostSampleRate, currentDcCutoffHz);
@@ -121,6 +123,8 @@ namespace Solis::DSP
         for (int ch = 0; ch < kMaxChannels; ++ch)
         {
             const auto idx = static_cast<std::size_t> (ch);
+            bv511[idx].reset();
+            bv512[idx].reset();
             inputFilters[idx].reset();
             passiveEq[idx].reset();
             dcBlockers[idx].reset();
@@ -171,6 +175,8 @@ namespace Solis::DSP
         for (int ch = 0; ch < kMaxChannels; ++ch)
         {
             const auto idx = static_cast<std::size_t> (ch);
+            bv511[idx].prepare (osSampleRate);
+            bv512[idx].prepare (osSampleRate);
             inputFilters[idx].prepare (osSampleRate);
             passiveEq[idx].prepare (osSampleRate);
             dcBlockers[idx].prepare (osSampleRate, currentDcCutoffHz);
@@ -196,9 +202,12 @@ namespace Solis::DSP
                 dc.setCutoff (currentDcCutoffHz);
         }
 
+        const bool isMicMode = (params.inputMode == InputMode::Mic);
         for (int ch = 0; ch < numChannels; ++ch)
         {
             const auto idx = static_cast<std::size_t> (ch);
+            bv511[idx].configure (params.v76Model, isMicMode);
+            bv512[idx].configure (params.v76Model);
             inputFilters[idx].configure (params.v76Model, params.inputFixedFilters);
             passiveEq[idx].configure (params.v76Model, params.lowCut, params.highCut, params.inductorCore);
         }
@@ -280,16 +289,20 @@ namespace Solis::DSP
             for (std::size_t ch = 0; ch < chCount; ++ch)
             {
                 auto* ptr   = block.getChannelPointer (ch);
+                auto& xfIn  = bv511[ch];
+                auto& xfOut = bv512[ch];
                 auto& inFlt = inputFilters[ch];
                 auto& eq    = passiveEq[ch];
                 auto& dc    = dcBlockers[ch];
 
                 for (std::size_t i = 0; i < nSamples; ++i)
                 {
-                    double s = inFlt.processSample (ptr[i]);
+                    double s = xfIn.processSample (ptr[i]);
+                    s = inFlt.processSample (s);
                     if (eqInterStage)
                         s = eq.processSample (s);
-                    // Fases 4-5: BV 511, 3x EF804S + E83F + NFB solver, BV 512
+                    // Fase 5: 3x EF804S + E83F + NFB solver
+                    s = xfOut.processSample (s);
                     if (!eqInterStage)
                         s = eq.processSample (s);
                     ptr[i] = dc.process (s);
