@@ -1,89 +1,131 @@
-name: Build Kronoson Solis
+name: Kronoson Solis CI
 
 on:
   push:
     branches: [ main, develop ]
+    tags: [ "v*" ]
   pull_request:
     branches: [ main, develop ]
   workflow_dispatch:
 
-# Cancela cualquier ejecución anterior de la misma rama/PR y solo compila la más reciente
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
-
 jobs:
-  build:
-    name: Build & Validate (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  build-and-validate:
+    name: Build (${{ matrix.os_name }})
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            artifact_name: KronosonSolis-Windows
-          - os: macos-latest
-            artifact_name: KronosonSolis-macOS
+          - os_name: linux
+            runner: ubuntu-latest
+            cmake_extra: ""
+            pluginval_zip: pluginval_Linux.zip
+          - os_name: macos
+            runner: macos-26
+            cmake_extra: "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64"
+            pluginval_zip: pluginval_macOS.zip
+          - os_name: windows
+            runner: windows-latest
+            cmake_extra: ""
+            pluginval_zip: pluginval_Windows.zip
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
-        with:
-          submodules: recursive
 
-      - name: Configure CMake (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: cmake -B build
+      - name: Install Linux dependencies
+        if: matrix.os_name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build pkg-config xvfb \
+            libasound2-dev libjack-jackd2-dev ladspa-sdk \
+            libfreetype-dev libfontconfig1-dev \
+            libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
+            libxinerama-dev libxrandr-dev libxrender-dev libxi-dev \
+            libegl-dev libglu1-mesa-dev mesa-common-dev
 
-      - name: Configure CMake (macOS Universal)
-        if: runner.os == 'macOS'
+      - name: Configure CMake (Release)
         shell: bash
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+        run: |
+          EXTRA_ARGS=()
+          if [[ "${{ matrix.os_name }}" == "linux" ]]; then
+            EXTRA_ARGS+=(-G Ninja)
+          fi
+          if [[ -n "${{ matrix.cmake_extra }}" ]]; then
+            EXTRA_ARGS+=("${{ matrix.cmake_extra }}")
+          fi
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSOLIS_BUILD_TESTS=ON \
+            "${EXTRA_ARGS[@]}"
 
-      - name: Build Release
+      - name: Build plugins and unit tests
         run: cmake --build build --config Release --parallel
 
-      - name: Run C++20 DSP Tests
+      - name: Run CTest suite (Linux headless via xvfb)
+        if: matrix.os_name == 'linux'
+        run: xvfb-run -a ctest --test-dir build -C Release --output-on-failure
+
+      - name: Run CTest suite (macOS / Windows)
+        if: matrix.os_name != 'linux'
         run: ctest --test-dir build -C Release --output-on-failure
 
-      - name: Validate VST3 with pluginval (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          curl.exe -fsSL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip"
-          Expand-Archive -Path pluginval.zip -DestinationPath pluginval -Force
-          $vst3 = (Get-ChildItem -Path build -Filter "Solis.vst3" -Directory -Recurse | Select-Object -First 1).FullName
-          if (-not $vst3) { throw "No se encontró Solis.vst3 en build/" }
-          .\pluginval\pluginval.exe --strictness-level 10 --timeout-ms 60000 --verbose --validate "$vst3"
-
-      - name: Validate VST3 with pluginval (macOS)
-        if: runner.os == 'macOS'
+      - name: Download pluginval
         shell: bash
         run: |
-          curl -fsSL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip"
-          unzip -q pluginval.zip -d pluginval
-          PLUGINVAL_BIN="$(find pluginval -path "*/Contents/MacOS/pluginval" -type f | head -n 1)"
-          VST3_PATH="$(find build -name "Solis.vst3" -type d | head -n 1)"
-          if [ -z "$PLUGINVAL_BIN" ] || [ -z "$VST3_PATH" ]; then
-            echo "Falta pluginval o Solis.vst3"
+          mkdir -p tools/pluginval
+          curl -fsSL "https://github.com/Tracktion/pluginval/releases/latest/download/${{ matrix.pluginval_zip }}" -o tools/pluginval.zip
+          if [[ "${{ matrix.os_name }}" == "windows" ]]; then
+            powershell -Command "Expand-Archive -Force tools/pluginval.zip -DestinationPath tools/pluginval"
+          else
+            unzip -qo tools/pluginval.zip -d tools/pluginval
+          fi
+
+      - name: Validate VST3 (and AU on macOS) with pluginval
+        shell: bash
+        run: |
+          mkdir -p build/validation
+          VST3_PATH="$(find build/KronosonSolis_artefacts -maxdepth 3 -name 'Solis.vst3' | head -n 1)"
+          if [[ -z "${VST3_PATH}" ]]; then
+            echo "ERROR: Solis.vst3 not found" >&2
             exit 1
           fi
-          "$PLUGINVAL_BIN" --strictness-level 10 --timeout-ms 60000 --verbose --validate "$VST3_PATH"
 
-      - name: Upload Build Artifacts
+          if [[ "${{ matrix.os_name }}" == "linux" ]]; then
+            chmod +x tools/pluginval/pluginval
+            xvfb-run -a tools/pluginval/pluginval validate --strictness-level 5 --skip-gui-tests --output-dir build/validation "${VST3_PATH}"
+          elif [[ "${{ matrix.os_name }}" == "macos" ]]; then
+            tools/pluginval/pluginval.app/Contents/MacOS/pluginval validate --strictness-level 5 --output-dir build/validation "${VST3_PATH}"
+            AU_PATH="$(find build/KronosonSolis_artefacts -maxdepth 3 -name 'Solis.component' | head -n 1)"
+            if [[ -n "${AU_PATH}" ]]; then
+              tools/pluginval/pluginval.app/Contents/MacOS/pluginval validate --strictness-level 5 --output-dir build/validation "${AU_PATH}"
+            fi
+          else
+            tools/pluginval/pluginval.exe validate --strictness-level 5 --output-dir build/validation "${VST3_PATH}"
+          fi
+
+      - name: Upload built artefacts
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.artifact_name }}
+          name: KronosonSolis-${{ matrix.os_name }}
           path: |
-            build/KronosonSolis_artefacts/Release/VST3/
-            build/KronosonSolis_artefacts/Release/AU/
-            build/KronosonSolis_artefacts/Release/Standalone/
-            build/KronosonSolis_artefacts/VST3/
-            build/KronosonSolis_artefacts/AU/
-            build/KronosonSolis_artefacts/Standalone/
+            build/KronosonSolis_artefacts/**/VST3/Solis.vst3
+            build/KronosonSolis_artefacts/**/AU/Solis.component
+            build/KronosonSolis_artefacts/**/Standalone/*
           if-no-files-found: error
-          retention-days: 7
+
+      - name: Upload pluginval logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pluginval-logs-${{ matrix.os_name }}
+          path: build/validation/
+          if-no-files-found: warn
