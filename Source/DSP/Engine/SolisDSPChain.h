@@ -11,6 +11,7 @@
 #include "DSP/Metering/VUBallistics.h"
 #include "DSP/Transformers/BV511Transformer.h"
 #include "DSP/Transformers/BV512Transformer.h"
+#include "DSP/Tubes/V76Amplifier.h"
 #include "Parameters/ModelSpecs.h"
 
 #include <juce_audio_basics/juce_audio_basics.h>
@@ -101,6 +102,7 @@ namespace Solis::DSP
         LatencyCompensator latencyCompensator;
         std::array<BV511Transformer, kMaxChannels>    bv511;
         std::array<BV512Transformer, kMaxChannels>    bv512;
+        std::array<V76Amplifier, kMaxChannels>        tubeAmp;
         std::array<V76InputFilters, kMaxChannels>     inputFilters;
         std::array<V76PassiveEQ, kMaxChannels>        passiveEq;
         std::array<DCBlocker, kMaxChannels>           dcBlockers;
