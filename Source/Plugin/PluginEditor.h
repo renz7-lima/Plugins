@@ -27,7 +27,10 @@ private:
 
     void timerCallback() override;
     void updateModelDependentUI();
+    void updatePresetUI();
     void updateOsSummary();
+    void stepPreset (int delta);
+    void showPresetMenu();
     void populateChoiceBox (juce::ComboBox& box, const juce::String& paramID) const;
     void setupCaption (juce::Label& label, const juce::String& text, juce::Justification just);
 
@@ -38,10 +41,14 @@ private:
 
     // Header
     juce::ComboBox   modelBox;
-    juce::TextButton bypassBtn   { "BYPASS" };
-    juce::TextButton deltaBtn    { "DELTA" };
+    juce::TextButton presetPrevBtn { "<" };
+    juce::ComboBox   presetBox;
+    juce::TextButton presetNextBtn { ">" };
+    juce::TextButton presetSaveBtn { "FILE" };
+    juce::TextButton bypassBtn     { "BYPASS" };
+    juce::TextButton deltaBtn      { "DELTA" };
     juce::Label      osBadgeLabel;
-    juce::TextButton settingsBtn { "OS" };
+    juce::TextButton settingsBtn   { "OS" };
 
     // Meters
     Solis::UI::VUMeterComponent vuInMeter  { "INPUT" };
@@ -86,8 +93,9 @@ private:
     juce::ComboBox autoGainBox;
     juce::Label    osSummaryLabel;
 
-    // Overlay
-    Solis::UI::SettingsOverlay settingsOverlay;
+    // Overlay & async chooser
+    Solis::UI::SettingsOverlay        settingsOverlay;
+    std::unique_ptr<juce::FileChooser> presetChooser;
 
     // APVTS attachments (declared after controls for safe reverse destruction)
     std::unique_ptr<ButtonAttachment>   bypassAtt;
@@ -114,7 +122,8 @@ private:
     std::unique_ptr<ComboBoxAttachment> channelModeAtt;
     std::unique_ptr<ComboBoxAttachment> autoGainAtt;
 
-    int lastModelIdx = -1;
+    int lastModelIdx  = -1;
+    int lastPresetIdx = -2;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SolisAudioProcessorEditor)
 };
